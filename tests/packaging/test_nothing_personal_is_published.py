@@ -529,3 +529,26 @@ def test_no_published_file_names_something_from_the_local_library() -> None:
     found = export_public.findings_against_library(_published(), library)
 
     assert found == [], _refusal(found)
+
+
+def test_every_word_the_system_list_predates_is_one_this_project_writes() -> None:
+    """The list of words added to the dictionary holds nothing speculative.
+
+    Each entry costs a little of this check's reach — a name made of that word
+    alone stops being reported — so it is paid for a word the prose cannot do
+    without and for no other. A word nobody writes is reach given away for
+    nothing, and nothing else here would ever say so.
+    """
+    written: set[str] = set()
+    for file in _published():
+        if file.text is None:
+            continue
+        for match in export_public.TEXT_WORD.finditer(file.text):
+            written.update(export_public.normalize(match.group(0)))
+
+    idle = sorted(word for word in export_public.WORDS_THE_LIST_PREDATES if word not in written)
+
+    assert idle == [], (
+        "these are in WORDS_THE_LIST_PREDATES and in no published file, so they "
+        f"only cost this check its reach: {idle}"
+    )

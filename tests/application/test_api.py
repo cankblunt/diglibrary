@@ -44,6 +44,7 @@ from diglibrary.application.contracts import (
     TrackMetadata,
 )
 from diglibrary.application.identification import Decision, IdentificationWorkflow
+from diglibrary.application.quality import stored_track_is_transcoded, verdict_from_stored
 from diglibrary.config import credentials
 from diglibrary.connectors.models import Transfer, TransferState
 from diglibrary.database.connection import Database
@@ -62,7 +63,7 @@ from diglibrary.library.tags import MutagenTagStore
 from diglibrary.metadata.acoustid import AcousticMatch
 from diglibrary.metadata.service import MetadataService
 from diglibrary.quality.analysis import PROBE_FREQUENCIES
-from diglibrary.quality.verdict import REFERENCE_WALLS, Encoding
+from diglibrary.quality.verdict import REFERENCE_WALLS, Encoding, album_is_transcoded
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "audio"
 ORGANIZED = "Marina do Acordeão - Forró (1955) [FLAC]"
@@ -2400,13 +2401,21 @@ def test_evidence_order_respects_discs() -> None:
     assert [row["track"] for row in ordered] == ["D1T10", "D2T1", "D2T5"]
 
 
-def test_one_albums_verdict_never_names_a_track_in_another_album(tmp_path: Path) -> None:
-    """A verdict is about an album, and the same audio can sit in two.
+def test_a_files_own_measurement_is_what_names_it_in_every_album_holding_it(
+    tmp_path: Path,
+) -> None:
+    """A file is named for what its own audio measured, wherever that audio sits.
 
-    A track that measures lossless in one album can sit, byte for byte, in a
-    compilation that really is a transcode and whose verdict marks every one of
-    its files. Identity is the audio, so one global set of signatures would
-    carry one album's verdict into the other album's name.
+    This guarded the opposite rule once: an album's verdict named every one of
+    its files, so the same audio sitting in two albums had to be kept apart or
+    one album's verdict would reach the other album's name. The verdict names
+    nothing now, which settles that by construction — and leaves the question
+    this asks instead. A conviction belongs to the stream, so it travels with
+    the stream into every folder holding it, while the file beside it that
+    measured clean is named for what *it* measured.
+
+    The map stays keyed by album all the same, because a *word* is about an
+    album: `test_a_stated_verdict_outranks_the_measurement` holds that end.
     """
     library = tmp_path / "library"
     compilation = library / "compilation"
@@ -2434,9 +2443,15 @@ def test_one_albums_verdict_never_names_a_track_in_another_album(tmp_path: Path)
         for file in by_name["honest album"].audio_files
         if file.path.name == "shared.flac"
     )
+    only_honest = next(
+        file.content_signature
+        for file in by_name["honest album"].audio_files
+        if file.path.name == "other.wav"
+    )
     assert shared in measured[by_name["compilation"].unit_signature]
-    assert measured[by_name["honest album"].unit_signature] == frozenset()
-    assert api._transcoded_for(by_name["honest album"]) == frozenset()
+    assert measured[by_name["honest album"].unit_signature] == frozenset({shared})
+    assert api._transcoded_for(by_name["honest album"]) == frozenset({shared})
+    assert only_honest not in measured[by_name["honest album"].unit_signature]
 
 
 def test_measuring_one_album_again_asks_the_survey_to_ignore_what_it_remembers(
@@ -2483,7 +2498,20 @@ def test_measuring_an_album_that_is_not_there_refuses_rather_than_measuring(
 
 
 class _FakeSurvey:
-    """A survey that calls the named albums transcodes and measures nothing else."""
+    """A survey that convicts the files of the named albums, and measures nothing else.
+
+    **It answers per file, because that is what names a file.** The real
+    survey measures each stream and writes it a row, and the names are built
+    from those rows alone — an album's own verdict reaches the Quality screen
+    and no file name. A double that answered only per album would let a test
+    pass over a journey the application no longer takes.
+
+    One answer per audio, not per folder: a measurement is about the stream,
+    so the same file sitting in two albums has one row. Where a convicted
+    folder and an honest one hold the same audio, the conviction is the answer
+    — the accusation is the side that must not be lost, since naming a
+    transcode `[FLAC]` is the error that reaches the disk.
+    """
 
     def __init__(self, transcoded_folders: set[str]) -> None:
         self._transcoded = transcoded_folders
@@ -2506,7 +2534,23 @@ class _FakeSurvey:
         )
 
     def known(self, units):
-        return {}
+        rows: dict[tuple[str, str | None], StoredQuality] = {}
+        for unit in units:
+            convicted = unit.folder_path.name in self._transcoded
+            for file in unit.audio_files:
+                key = (file.content_signature, file.audio_key)
+                if rows.get(key) is not None and not convicted:
+                    continue
+                rows[key] = StoredQuality(
+                    encoding="transcoded" if convicted else "lossless",
+                    effective_bitrate_kbps=None,
+                    cutoff_hertz=None,
+                    steepest_drop_db=None,
+                    findings=(),
+                    reason="measured by a fake survey",
+                    audio_key=file.audio_key,
+                )
+        return rows
 
 
 def test_a_stated_verdict_outranks_the_measurement(tmp_path: Path) -> None:
@@ -2541,6 +2585,13 @@ def test_a_stated_verdict_outranks_the_measurement(tmp_path: Path) -> None:
     assert api.set_quality_verdict(fake.unit_signature, "honest")["ok"]
     api._transcoded = api._measure_for_naming(units)
     assert api._transcoded_for(fake) == frozenset()
+    # The word was about this album. The other album holds the same audio and
+    # goes on naming it for what that audio measured: a word is not a
+    # measurement, and it travels no further than the album it was said about.
+    shared = next(
+        file.content_signature for file in clean.audio_files if file.path.name == "shared.flac"
+    )
+    assert api._transcoded_for(clean) == frozenset({shared})
 
     # One track of it is called a fake; the rest stay honest.
     marked = fake.audio_files[0].content_signature
@@ -2548,8 +2599,8 @@ def test_a_stated_verdict_outranks_the_measurement(tmp_path: Path) -> None:
     api._transcoded = api._measure_for_naming(units)
     assert api._transcoded_for(fake) == frozenset({marked})
 
-    # And the same audio in the other album is untouched by any of it.
-    assert api._transcoded_for(clean) == frozenset()
+    # And neither word has moved what the other album names.
+    assert api._transcoded_for(clean) == frozenset({shared})
 
     # Withdrawing gives the measurement its voice back.
     assert api.set_quality_verdict(fake.unit_signature, "clear")["ok"]
@@ -6443,6 +6494,182 @@ def test_discarding_the_pairings_does_not_take_the_lossy_mark_off_a_track(
         "01. Faixa 1.flac",
         f"02. Faixa 2 [{DEFAULT_TRANSCODED_LABEL}].flac",
     ]
+
+
+def test_an_album_whose_every_track_measured_clean_names_none_of_them_lossy(
+    tmp_path: Path,
+) -> None:
+    """An album's own verdict names no file, and this is the album that says why.
+
+    Three medians decide whether a lossless-containered album was lossy before
+    it arrived — the fall towards Nyquist, how dark the top band is, and where
+    the typical track stops holding audio — and each is taken over the album's
+    tracks on its own. So all three can cross their lines while no single
+    track crosses them: the fall and the dark top come from one part of the
+    album, and the floor that declines to absolve it from another. Here every
+    track is clean by the track rule, one for a fall short of the line and one
+    because its own audio reaches past the frequency a cut is trusted below.
+
+    Found on a real library: four tracks reading `lossless` on the Quality
+    screen, and the flag beside every name in the album's dialog lit — which
+    is one `Approve & apply` away from writing `[Lossy]` onto the folder and
+    every file in it. A name now comes from the file's own row, so an album
+    nothing convicted accuses nothing.
+
+    Driven through a relaunch rather than by calling the reading directly: the
+    restore is what fills the map the dialog draws from, and it is the journey
+    this was seen on.
+    """
+    library = _library(tmp_path)
+    source = FakeSource(
+        summaries=(_release("r1", (400, 900)),),
+        details={"r1": _release("r1", (400, 900))},
+    )
+    api = _api(tmp_path, source)
+    _scan_and_wait(api, library)
+    state = api._album_snapshot()[0]
+    short_fall, high_floor = state.unit.audio_files[0], state.unit.audio_files[1]
+    rows = {
+        short_fall.content_signature: StoredQuality(
+            encoding="lossless",
+            effective_bitrate_kbps=None,
+            cutoff_hertz=None,
+            steepest_drop_db=None,
+            findings=(),
+            reason="A fall short of the line, under a top band already dark.",
+            decay_db=14.0,
+            ceiling_db=-98.0,
+            floor_hertz=17_500,
+        ),
+        high_floor.content_signature: StoredQuality(
+            encoding="lossless",
+            effective_bitrate_kbps=None,
+            cutoff_hertz=None,
+            steepest_drop_db=None,
+            findings=(),
+            reason="A fall over the line, absolved by its own audio above it.",
+            decay_db=16.0,
+            ceiling_db=-96.0,
+            floor_hertz=19_000,
+        ),
+    }
+    api._store.record_quality(rows)
+    # The three medians of these two rows: a fall of 15.0 dB, a top band at
+    # -97.0 dB, and the lower of the two floors, 17.5 kHz. Every line crossed.
+    assert album_is_transcoded(
+        15.0, -97.0, 17_500
+    ), "the three medians have to be crossing their lines, or this test proves nothing"
+    assert not any(
+        stored_track_is_transcoded(row) for row in rows.values()
+    ), "and no track of it may be convicted on its own"
+    assert (
+        verdict_from_stored(list(rows.values())).encoding is Encoding.LOSSLESS
+    ), "so the album is not convicted either: the word is a summary of its files"
+
+    reopened = _api(tmp_path, source)
+    _finish(reopened._restore_job, "restore")
+    album = reopened.album(state.unit_id)["album"]
+
+    marked = [row["marked_fake"] for row in album["evidence"]]
+    assert marked and not any(marked), "no file may wear the flag its own audio did not earn"
+    measured = [row["measured_fake"] for row in album["evidence"]]
+    assert measured and not any(measured), "and none may be reported as measured lossy"
+    assert DEFAULT_TRANSCODED_LABEL not in str(album["planned_folder"])
+    assert not [
+        operation
+        for operation in album["operations"]
+        if DEFAULT_TRANSCODED_LABEL in str(operation.get("after"))
+    ], "nothing in this plan may name a file for what no file of it measured"
+
+
+def test_a_convicted_album_still_names_the_quality_of_the_files_it_cleared(
+    tmp_path: Path,
+) -> None:
+    """A folder names the qualities it holds, and a lossless one is one of them.
+
+    The album here is a transcode by its own rule: two of its three files cut
+    at a wall, which is the majority every album conviction now rests on. The
+    third measured clean. The verdict used to name every file, so the folder
+    read `[Lossy]` and the cleared track's own name read `[Lossy]` with it —
+    and what the folder holds is both qualities.
+
+    So the folder says both, and the cleared file is named for what it is. The
+    two convicted files carry no mark of their own because `Lossy` is this
+    folder's dominant label and a file is marked only where it differs from
+    it: the accusation is the folder's, and the exception is written on the
+    file that earned it.
+
+    Three files, because two of a pair is not a majority of it. They have to
+    be three different recordings — two copies of one are one content
+    signature and cannot be told apart by a pairing — so one of them arrives
+    in a different lossless container, which changes nothing about the
+    question and keeps the files distinguishable.
+    """
+    library = tmp_path / "library"
+    folder = library / "marina do acordeao - forro"
+    folder.mkdir(parents=True)
+    tags = MutagenTagStore()
+    files = (
+        ("aaa.flac", "tone.flac", "Faixa 1"),
+        ("bbb.aiff", "tone.aiff", "Faixa 2"),
+        ("ccc.flac", "tone-long.flac", "Faixa 3"),
+    )
+    for name, fixture, title in files:
+        shutil.copy(FIXTURES / fixture, folder / name)
+        tags.write(
+            folder / name,
+            {
+                "title": (title,),
+                "artist": ("Marina do Acordeão",),
+                "album": ("Forró",),
+                "tracknumber": (title[-1],),
+            },
+        )
+    # Two of the three run the same length, so the titles are what pair them.
+    source = FakeSource(
+        summaries=(_release("r1", (400, 400, 900)),),
+        details={"r1": _release("r1", (400, 400, 900))},
+    )
+    api = _api(tmp_path, source)
+    _scan_and_wait(api, library)
+    state = api._album_snapshot()[0]
+    measured = {}
+    for file in state.unit.audio_files:
+        cleared = Path(file.path).name == "ccc.flac"
+        measured[file.content_signature] = StoredQuality(
+            encoding="lossless" if cleared else "transcoded",
+            effective_bitrate_kbps=None if cleared else 256,
+            cutoff_hertz=None if cleared else 16_000,
+            steepest_drop_db=None if cleared else 40.0,
+            findings=(),
+            reason=(
+                "A fall short of the line, under a top band already dark."
+                if cleared
+                else "A wall at 16 kHz."
+            ),
+            decay_db=14.0 if cleared else 30.0,
+            ceiling_db=-98.0 if cleared else -100.0,
+            floor_hertz=17_500 if cleared else None,
+        )
+    api._store.record_quality(measured)
+    replayed = [measured[file.content_signature] for file in state.unit.audio_files]
+    assert sum(1 for row in replayed if stored_track_is_transcoded(row)) == 2
+    assert (
+        verdict_from_stored(replayed).encoding is Encoding.TRANSCODED
+    ), "the album has to be a transcode by its own rule, or this test proves nothing"
+
+    reopened = _api(tmp_path, source)
+    _finish(reopened._restore_job, "restore")
+    album = reopened.album(state.unit_id)["album"]
+
+    assert f"[FLAC, {DEFAULT_TRANSCODED_LABEL}]" in str(album["planned_folder"]), album[
+        "planned_folder"
+    ]
+    assert _track_names({"album": album}) == [
+        "01. Faixa 1.flac",
+        "02. Faixa 2.aiff",
+        "03. Faixa 3 [FLAC].flac",
+    ], "the file the measurement cleared is named for what it is"
 
 
 def test_no_gesture_in_the_album_dialog_asks_a_catalogue_for_the_cover_again(

@@ -605,6 +605,73 @@ def test_an_album_walled_below_twenty_kilohertz_is_a_transcode() -> None:
     assert verdict.encoding is Encoding.TRANSCODED
 
 
+def test_an_album_is_not_convicted_where_most_of_its_files_are_not() -> None:
+    """Three medians that all cross are not a statement about any track.
+
+    The fall towards Nyquist, the darkness of the top band and where the
+    typical track stops holding audio are three separate medians over one
+    population, and nothing pairs them: here the fall and the floor come from
+    the two files cut at 17 kHz, and the top band from the two dark masters
+    beside them, so every line is crossed while the album holds no file that
+    crosses the combination.
+
+    Two of these four files are convicted on their own audio, which is not a
+    majority of them, so the album is not called a transcode on the strength
+    of a combination none of them has. Where a majority *is* convicted — by
+    their walls, by their framing, or by the medians their own readings make —
+    nothing about the album's verdict changes.
+    """
+    cut_at_seventeen = [
+        (13_000, -30.0),
+        (14_000, -33.0),
+        (15_000, -36.0),
+        (16_000, -40.0),
+        (17_000, -96.0),
+        (17_500, -96.5),
+        (19_000, -97.0),
+        (20_000, -97.5),
+        (21_500, -98.0),
+    ]
+    dark_master = [
+        (13_000, -60.0),
+        (14_000, -63.0),
+        (15_000, -66.0),
+        (16_000, -70.0),
+        (17_500, -74.0),
+        (19_000, -80.0),
+        (20_000, -97.0),
+        (21_500, -98.0),
+    ]
+    analyses = [
+        TrackAnalysis(
+            path=Path(f"{index:02d}.flac"),
+            declared_codec="flac",
+            sample_rate=44_100,
+            spectral=SpectralProfile(bands=tuple(BandEnergy(hertz, db) for hertz, db in bands)),
+            time_domain=TimeDomainStats(
+                peak_db=-1.0,
+                rms_db=-14.0,
+                dc_offset=0.0,
+                flat_factor=0.0,
+                clipped_samples=0,
+                noise_floor_db=-60.0,
+            ),
+        )
+        for index, bands in enumerate(
+            (cut_at_seventeen, cut_at_seventeen, dark_master, dark_master), start=1
+        )
+    ]
+
+    verdict = judge_album(analyses)
+
+    convicted = [track for track in verdict.tracks if track.encoding is Encoding.TRANSCODED]
+    assert len(convicted) == 2, "two of the four have to be convicted on their own audio"
+    assert album_is_transcoded(
+        verdict.median_drop_db, verdict.median_ceiling_db, 17_500
+    ), "and the three medians have to cross, or this test proves nothing"
+    assert verdict.encoding is Encoding.LOSSLESS, verdict.reason
+
+
 def _walled_track(path: str, codec: str) -> TrackAnalysis:
     """One track that stops dead at 16 kHz, in whichever container is asked for."""
     return TrackAnalysis(

@@ -25,6 +25,7 @@ from diglibrary.quality.verdict import (
     AlbumVerdict,
     TrackVerdict,
     album_is_transcoded,
+    album_majority_convicted,
     album_proof,
     album_transcode_reason,
     convicted_by_filter_edge,
@@ -256,8 +257,9 @@ class QualitySurvey:
             # fresh half is a statement about that half printed as a statement
             # about the album: with ten lossless tracks on record and one
             # decoded again, the album would be sentenced on that one track.
-            # An album judged a transcode names every one of its files a
-            # transcode, so the error reaches all of them.
+            # The verdict names no file — each of those is named from its own
+            # row — but it is what the Quality screen states about the album,
+            # and a sentence drawn from a tenth of it is not that statement.
             verdict = verdict_from_stored(
                 [
                     quality
@@ -399,8 +401,9 @@ def verdict_from_stored(stored: Sequence[StoredQuality]) -> AlbumVerdict:
     # Which rows were measured inside a lossless container, which is the only
     # place a lossy origin can hide. Everything the transcode question reads
     # comes from these and from nothing else: otherwise, in a folder of ten
-    # honest MP3s and one FLAC, the MP3s' walls would convict the album and the
-    # FLAC would be renamed `[Lossy]` with it. Kept in step with `judge_album`,
+    # honest MP3s and one FLAC, the MP3s' walls would convict the album, and a
+    # record of honest rips would be announced as a fake on the one count that
+    # was never about them. Kept in step with `judge_album`,
     # because a replayed verdict agreeing with a fresh one is this function's
     # contract. Named rather than written as a complement, deliberately: an
     # `undecided` row answers nothing about a container, so it belongs to
@@ -446,7 +449,15 @@ def verdict_from_stored(stored: Sequence[StoredQuality]) -> AlbumVerdict:
         # same album would answer `transcoded` after its scan and `lossless` on
         # the next launch: the row on disk right and the screen wrong.
         framed = sum(1 for item in inside_lossless if convicted_by_frame_grid(_grid_of(item)))
-        transcoded = (
+        # A majority of this album's own files, each convicted by its own
+        # audio: what the album may be called a transcode *at all*, asked here
+        # exactly as the fresh path asks it. The track verdicts above are
+        # already re-judged under the current rule, so this counts the same
+        # files that wear the word on screen and in their names.
+        convicted = sum(
+            1 for item in inside_lossless if _stored_encoding(item) is Encoding.TRANSCODED
+        )
+        transcoded = album_majority_convicted(convicted, len(inside_lossless)) and (
             walls * 2 > len(inside_lossless)
             or framed * 2 > len(inside_lossless)
             or (
@@ -461,8 +472,8 @@ def verdict_from_stored(stored: Sequence[StoredQuality]) -> AlbumVerdict:
         # function's whole contract. Reading `tracks[0]` would break it
         # whenever the first file in a folder listing is a dissenter: an album
         # with a minority of dissenting tracks and a gentle median would be
-        # condemned by the one that sorted first, and an album called a
-        # transcode names every one of its files a transcode.
+        # announced as a transcode on the strength of the file that sorted
+        # first.
         encoding = Encoding.TRANSCODED if transcoded else Encoding.LOSSLESS
     # A bitrate is what a lossy stream is, so an honest lossless album has none
     # to report. Showing one read as a contradiction on screen: "lossless,

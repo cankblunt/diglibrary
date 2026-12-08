@@ -4,6 +4,16 @@ What changed, grouped by what it means for your files and your screen rather
 than by where the code moved. It begins with the changes that make up 1.7.0;
 earlier versions are not described here.
 
+## 1.13.1
+
+### Fixed
+
+- A file is named `[Lossy]` only where its own audio was measured and found to have been lossy before it arrived. An album's verdict used to name every file in it, so an album the rule convicted on the typical track of it accused the clean tracks beside them too — and an album whose every track measured clean could be accused on all of them at once, with the flag lit beside every name in its dialog. The Quality screen is unchanged: it still says what the album measured, per album and per track.
+- A folder names every quality it holds, so an album with lossless tracks among its lossy-origin ones reads `[FLAC, Lossy]` however few the lossless ones are, and reads `[Lossy]` only where every one of its files was found to be lossy. The lossless tracks of such an album keep their own names as well.
+- An album is called lossy on the Quality screen only where most of its own files were measured and found to have been lossy before they arrived. Three readings decide it — how steeply a file falls at the top, how dark its top band is, and where it stops holding audio — and each was taken as the album's own median, so all three could cross while no single file of the album crossed them together. Each file goes on reporting what its own audio measured, and a word of yours still outranks the measurement: an album whose tracks you marked lossy is called lossy, whatever the readings say.
+- Nothing is renamed by any of these: an album already organized keeps the names on your disk until you plan it again.
+- *Arrange by its own tags* reads the year your folder name states in any form a folder is named in, not only `Album (1972)` or a year ending the name. An album whose files carry an artist, a title and a track title but no year — a live recording, usually — could not be arranged at all when its folder was named `Artist - 1972 - Album`, and the refusal said no file held a year while the folder name said it twice. A year belonging to a date, to a designator such as `(Ed. 1993)`, or to a phrase such as `2001 Odyssey` is still not read as the album's year, and where a folder states its year in this app's own form, that one answers.
+
 ## 1.13.0
 
 ### Added

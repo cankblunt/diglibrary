@@ -55,7 +55,6 @@ from diglibrary.application.quality import (
     stored_track_is_transcoded,
     stored_track_proof,
     the_picture_shows_the_proof,
-    verdict_from_stored,
 )
 from diglibrary.cachedir import MEGABYTE, clear_folder, enforce_folder_limit, folder_bytes
 from diglibrary.collection.importing import (
@@ -178,7 +177,6 @@ from diglibrary.metadata.itunes import WitnessThrottledError
 from diglibrary.metadata.spotify import SpotifyError, SpotifyPointer, parse_spotify_link
 from diglibrary.providers.models import ProviderOperationResult, ProviderRequest
 from diglibrary.quality.analysis import PROBE_FREQUENCIES
-from diglibrary.quality.models import Encoding
 from diglibrary.quality.spectrogram import DEFAULT_CACHE_LIMIT_BYTES, SpectrogramRenderer
 from diglibrary.quality.verdict import REFERENCE_WALLS, is_borderline
 
@@ -8531,7 +8529,7 @@ class LibraryApi:
             return {}
         self._emit("measuring", {"albums": len(units)})
         try:
-            findings = survey.measure(
+            survey.measure(
                 units,
                 on_album=lambda done, total, _: self._emit(
                     "measured", {"done": done, "total": total}
@@ -8551,11 +8549,12 @@ class LibraryApi:
         # different audio write into one slot and the last one wins, so an
         # honest album's `lossless` row can land under the signature a
         # transcoded album reads by and take its `[Lossy]` away.
-        return self._absorb(
-            units,
-            tuple(finding.verdict.encoding for finding in findings),
-            survey.known(units),
-        )
+        #
+        # The run's verdicts are not read here, and that is the rule: a name
+        # comes from the file's own row. The survey wrote those rows, so what
+        # it concluded about each album is on the Quality screen and reaches no
+        # file name.
+        return self._absorb(units, survey.known(units))
 
     def _facts_from_store(self, units: Sequence[AlbumUnit]) -> dict[str, frozenset[str]]:
         """Read back what these albums already measured, decoding nothing at all.
@@ -8568,9 +8567,9 @@ class LibraryApi:
         with the measurement on record.
 
         This reaches no ffmpeg and no network: it is the store's own answer,
-        replayed through the same rule a fresh verdict is judged by
-        (``verdict_from_stored``), so a replayed name and a scanned one agree.
-        An album nothing has measured yields nothing, which is the same
+        read through the same rule a fresh measurement is judged by
+        (``stored_track_is_transcoded``), so a replayed name and a scanned one
+        agree. An album nothing has measured yields nothing, which is the same
         degraded-never-wrong answer a machine without ffmpeg gets.
         """
         if not units:
@@ -8589,25 +8588,30 @@ class LibraryApi:
                 for file in unit.audio_files
             ),
         )
-        replayed = tuple(
-            verdict_from_stored(
-                [
-                    quality
-                    for file in unit.audio_files
-                    if (quality := known.get((file.content_signature, file.audio_key))) is not None
-                ]
-            ).encoding
-            for unit in units
-        )
-        return self._absorb(units, replayed, known)
+        return self._absorb(units, known)
 
     def _absorb(
         self,
         units: Sequence[AlbumUnit],
-        encodings: Sequence[Encoding],
         known: Mapping[tuple[str, str | None], StoredQuality],
     ) -> dict[str, frozenset[str]]:
         """Take one reading of these albums into the maps every screen names from.
+
+        **A file is named `[Lossy]` because its own audio was measured and
+        convicted, and for no other reason.** The album's verdict decides no
+        name: it is a statement about the typical track, and three medians of
+        one album can cross their lines without any single track of it crossing
+        them — an album was convicted on a fall and a dark top band taken from
+        one pair of its tracks and a floor taken from another, while every one
+        of its four tracks measured lossless. Every file of it wore the
+        accusation, in the plan and on the flag beside each name.
+
+        So the set this returns holds the measured and convicted files, and the
+        folder name follows from them: an album with lossless tracks among its
+        lossy-origin ones reads `[FLAC, Lossy]`, because a folder names the
+        qualities it holds. A file nothing has measured is named by the
+        container it declares, which is the same degraded-never-wrong answer a
+        machine without ffmpeg gets.
 
         ``known`` is keyed by **signature and audio key together**, never by the
         signature alone: two recordings of one track share every declared thing
@@ -8619,32 +8623,18 @@ class LibraryApi:
         on the shelf would lose its `[Lossy]` the moment another folder was
         read — on screen and in what `Apply N automatic` would write.
         """
-        # The album is the unit of judgement, so an album judged a transcode
-        # names every one of its files a transcode. Its tracks came off one
-        # lossy master, and the few that fall under the deliberately cautious
-        # per-track threshold are not a second provenance — calling such an
-        # album mixed would be an artefact of the threshold, not a fact about
-        # the music. Only an otherwise honest album marks its dissenters.
-        #
-        # The result is per album, not one set for the library. An album's
-        # verdict is a statement about that album, and identity here is the
-        # audio: the same track sitting in two folders is one signature, so a
-        # global set would carry one album's verdict into another's name — a
-        # track measured lossless in its own album would be named a fake there
-        # because the same audio also sits in a compilation that is one.
+        # The result is per album, not one set for the library. Identity here
+        # is the audio: the same track sitting in two folders is one signature,
+        # so a global set would carry one album's reading into another's name.
+        # A file measured and convicted is convicted wherever it sits, and a
+        # user's word about it is asked per album, which is why this stays
+        # keyed by album rather than collapsing into one set of signatures.
         by_album: dict[str, frozenset[str]] = {}
-        # `strict=True`: one reading per album is the contract of both callers,
-        # and a silent truncation here would leave the last albums of a run
-        # wearing whatever the map held before.
-        for encoding, unit in zip(encodings, units, strict=True):
-            files = [file.content_signature for file in unit.audio_files]
-            if encoding is Encoding.TRANSCODED:
-                by_album[unit.unit_signature] = frozenset(files)
-                continue
-            # A lone dissenter is read back from the store by content
-            # signature, never by list position: the verdict holds only the
-            # files that could be measured, so zipping it against the unit's
-            # files marked the wrong track whenever one was unreadable.
+        for unit in units:
+            # Read back from the store by content signature and audio key,
+            # never by list position: the reading holds only the files that
+            # could be measured, so zipping it against the unit's files marked
+            # the wrong track whenever one was unreadable.
             by_album[unit.unit_signature] = frozenset(
                 file.content_signature
                 for file in unit.audio_files

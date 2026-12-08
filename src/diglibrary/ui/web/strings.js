@@ -760,10 +760,11 @@ export const STR = {
   // that explains a state without naming the action leaves the action unknown.
   tipSayHonest:
     "Unmark as lossy — say this audio is what its container claims. The "
-    + "measurement is kept and shown, but the folder is no longer named [Lossy] for it.",
+    + "measurement is kept and shown, and this file is no longer named [Lossy].",
   tipSayTranscoded:
     "Mark as lossy — say this audio was lossy before it arrived, whatever the "
-    + "measurement found. The folder is named [Lossy] for it from the next plan on.",
+    + "measurement found. This file is named [Lossy] from the next plan on, and "
+    + "the folder names that quality among the ones it holds.",
   tipSayClear:
     "Withdraw what you said here and let the measurement decide again.",
   planHeadNow: "Now on disk",

@@ -154,10 +154,13 @@ class DeepAnalysis:
 def _album_word(verdict: AlbumVerdict, tracks: tuple[TrackVerdict, ...]) -> Encoding:
     """Re-derive the album from its tracks, after some of them were corrected.
 
-    **The same majority the measurement itself uses.** ``verdict_from_stored``
-    calls an album a transcode when ``walls * 2 > len(inside_lossless)``, so
-    asking the same question of the same tracks after some of their answers
-    were changed invents no rule — it re-runs the one that is already there.
+    **The same majority the measurement itself uses.** ``album_majority_convicted``
+    is a necessary condition of every album conviction, so asking the same
+    question of the same tracks after some of their answers were changed
+    invents no rule — it re-runs the one that is already there. The denominator
+    differs, and has to: the measurement counts the files inside a lossless
+    container, which is the only place a lossy origin can hide, and a verdict
+    carries no container to ask about.
     Without this, an album whose every track was marked lossy would go on
     announcing `LOSSLESS` over them.
 

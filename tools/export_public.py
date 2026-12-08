@@ -851,12 +851,43 @@ def read_library_names(database: Path) -> LibraryNames:
 DICTIONARY = Path("/usr/share/dict/words")
 
 
+WORDS_THE_LIST_PREDATES = frozenset(
+    {
+        # The system's list is a dictionary of general English and older than
+        # the machine it ships on, so a word this project cannot write a
+        # sentence without can be missing from it. A missing word counts as
+        # evidence of a name, and then any published line writing it beside the
+        # right neighbours is refused. A sentence about work done without
+        # asking a catalogue did exactly that in three files at once: the
+        # library it was checked against holds a title those words also spell,
+        # and the one word of them the list lacks settled it.
+        #
+        # Adding one costs exactly what one ordinary word costs: a name made of
+        # it alone is no longer reported unless it is written as a name beside
+        # another telling word, which is already true of every ordinary word.
+        # So a word belongs here only when the prose genuinely needs it — the
+        # test beside this one refuses an entry this project never writes — and
+        # never a word that could be somebody's name and nothing else.
+        "offline",
+    }
+)
+"""Words of the language that the system's list does not hold. See above."""
+
+
 def ordinary_words() -> frozenset[str]:
-    """Words of English, from the system's list when there is one."""
+    """Words of English, from the system's list when there is one.
+
+    The list is read, never trusted to be complete: ``WORDS_THE_LIST_PREDATES``
+    is part of the answer, because a word absent from it is treated as evidence
+    of a name and a false refusal here stops a release over a comment.
+    """
     if not DICTIONARY.is_file():
         return frozenset()
     text = DICTIONARY.read_text(encoding="utf-8", errors="ignore")
-    return frozenset(word.casefold() for word in text.split() if word.islower())
+    return (
+        frozenset(word.casefold() for word in text.split() if word.islower())
+        | WORDS_THE_LIST_PREDATES
+    )
 
 
 # The list holds `step` and not `steps`, `share` and not `shared`.

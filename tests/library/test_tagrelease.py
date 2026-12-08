@@ -446,12 +446,72 @@ def test_who_an_album_read_from_its_files_is_credited_to(credits, expected) -> N
     [
         ("Coletanea Zorvo 1979", 1979),
         ("Zorvo - Coletanea (1979) [FLAC]", 1979),
+        ("Zorvo - Coletanea [1979] [FLAC]", 1979),
         ("2001 Zorvo", None),  # a number inside a title is not the album's year
         ("Zorvo (Ed. 1993)", None),  # nor is a designator's
         ("Zorvo (Remasterizado - 1977) (2022)", 2022),
         ("Zorvo (1979) (1980)", None),  # two years answer nothing
         ("Zorvo (0000)", None),
+        # A year the name states between separators, which no bracket holds and
+        # which is not the last word. The shape a live recording arrives in.
+        ("Zorvo - 1979 - Coletanea [FLAC]", 1979),
+        ("Zorvo -1979- Coletanea", 1979),
+        ("1979 - Coletanea", 1979),
+        # A date is not the album's year, and the same year said twice — once
+        # between separators and once inside a date — is still one year.
+        ("Zorvo - Coletanea, Praca 1979-10-16 [MP3 320]", None),
+        ("Zorvo - 1979 - Coletanea, Praca 1979-10-16 [MP3 320]", 1979),
+        ("Zorvo - Coletanea 1979/10 [FLAC]", None),
+        ("Zorvo - Coletanea (Ao vivo, 1979-1980) [FLAC]", None),
+        # The form this app writes outranks a year left over from the name the
+        # folder had before: both are read, and the bracketed one answers.
+        ("Zorvo - 1990 - Coletanea (1979) [FLAC]", 1979),
+        # Two years of the same rank still answer nothing.
+        ("Zorvo - 1979 - Coletanea - 1983 [FLAC]", None),
     ],
 )
 def test_the_year_a_folder_name_states(name, year) -> None:
     assert year_in_folder_name(name) == year
+
+
+def test_a_year_only_the_folder_name_states_reaches_the_release() -> None:
+    """The reader is wired, not merely correct.
+
+    An album whose files carry everything but a year, in a folder that states
+    one between separators: the shape a live recording arrives in. Before the
+    reader was written as what disqualifies a year, such an album could not be
+    arranged at all — the release came back ``None`` for want of a year its own
+    folder name said twice.
+    """
+    import dataclasses
+
+    from diglibrary.library.tagrelease import read_tags
+
+    unit = _unit("01. One.mp3", "02. Two.mp3")
+    unit = dataclasses.replace(
+        unit, folder_path=Path("/music/Quarteto Zunca - 1972 - Zorvembro 1972-10-16 [mp3 320]")
+    )
+    store = Tags(
+        {
+            "01. One.mp3": {
+                "albumartist": ("Quarteto Zunca",),
+                "album": ("Zorvembro",),
+                "title": ("One",),
+                "tracknumber": ("1",),
+            },
+            "02. Two.mp3": {
+                "albumartist": ("Quarteto Zunca",),
+                "album": ("Zorvembro",),
+                "title": ("Two",),
+                "tracknumber": ("2",),
+            },
+        }
+    )
+
+    reading = read_tags(unit, store)
+
+    assert reading.missing == ()
+    assert reading.release is not None
+    assert reading.release.released_on is not None
+    assert reading.release.released_on.year == 1972
+    assert reading.year_from == "folder"

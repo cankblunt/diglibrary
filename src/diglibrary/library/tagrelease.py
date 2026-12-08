@@ -334,22 +334,96 @@ def _credit_of_many(credits: Iterable[tuple[str, ...]]) -> tuple[str, ...] | Non
     return tuple(dict.fromkeys(name for credit in distinct for name in credit))
 
 
-_STATED_YEAR = re.compile(r"[(\[]\s*(\d{4})\s*[)\]]|(?:^|\s)(\d{4})\s*$")
-"""A year standing alone: `(1979)`, `[1979]`, or the last word of the name."""
+_FOUR_DIGITS = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+"""Every four-digit run in the name, each a candidate until something denies it."""
+
+_DATE_AFTER = re.compile(r"^[-/.]\d")
+_DATE_BEFORE = re.compile(r"\d[-/.]$")
+"""A year welded to more digits is part of a date: `1972-10-16`, `1976-1975`."""
+
+_YEAR_SEPARATORS = frozenset("([)]-\u2013\u2014,:;|~")
+"""What may stand beside a year without making it part of a phrase.
+
+A letter a space away is a word, and a year inside a phrase belongs to the
+phrase — `2001 Odyssey` states no year.
+"""
 
 
 def year_in_folder_name(name: str) -> int | None:
     """The year a folder's name states, when it states exactly one.
 
     The user's own word, as it is when two pressings are settled by the year
-    the folder carries. Only a year standing alone counts: one inside a title,
-    `2001 Odyssey`, or inside a designator, `(Ed. 1993)`, is not the album's
-    year. Two different years answer nothing, because choosing between them
-    would be a guess.
+    the folder carries.
+
+    **Written as what disqualifies a year, not as a list of the shapes a year
+    is written in.** The two forms this app writes itself — `(1979)` and the
+    year ending the name — were once the whole rule, and a year the name states
+    just as plainly between separators, `Artist - 1972 - Album`, was read by
+    nothing: an album carrying its year twice in its folder name could not be
+    arranged by its own tags for want of a year. So every four-digit run is a
+    candidate, and a candidate is denied when it is part of a date
+    (`1972-10-16`), inside a designator (`(Ed. 1993)`, `(Single - 1975)`, what
+    a catalogue decided about a pressing), or inside a phrase
+    (`2001 Odyssey`).
+
+    **The app's own forms outrank a year merely standing apart.** A folder this
+    app has named carries the year it decided, in brackets or last; a year
+    elsewhere in such a name is residue of what the folder was called before.
+    Measured over a real library, reading both as equals lost the year on
+    folders shaped `Artist - 1990 - Album (1974)`, where the app had already
+    decided 1974 and the name still held 1990.
+
+    Two different years of the same rank answer nothing, because choosing
+    between them would be a guess.
     """
-    found = {int(match.group(1) or match.group(2)) for match in _STATED_YEAR.finditer(name)}
-    plausible = {year for year in found if year in PLAUSIBLE_YEARS}
-    return plausible.pop() if len(plausible) == 1 else None
+    stated: set[int] = set()
+    apart: set[int] = set()
+    for match in _FOUR_DIGITS.finditer(name):
+        year = int(match.group(1))
+        if year not in PLAUSIBLE_YEARS:
+            continue
+        start, end = match.span(1)
+        before, after = name[:start], name[end:]
+        if _DATE_AFTER.match(after) or _DATE_BEFORE.search(before):
+            continue
+        if _inside_a_designator(name, start, end):
+            continue
+        if not after.strip() or (
+            before.rstrip().endswith(("(", "[")) and after.lstrip().startswith((")", "]"))
+        ):
+            stated.add(year)
+        elif _stands_apart(before, last=True) and _stands_apart(after, last=False):
+            apart.add(year)
+    found = stated or apart
+    return found.pop() if len(found) == 1 else None
+
+
+def _inside_a_designator(name: str, start: int, end: int) -> bool:
+    """True when the year sits in a bracketed group that says more than the year.
+
+    `(Ed. 1993)` and `(Single - 1975)` are what a catalogue decided about a
+    pressing, which is not the album's own year — and `(Ed. 1993)` is a form
+    this app itself writes, so reading a year out of one would be reading back
+    its own words. A group holding the year alone is the year stated plainly.
+    """
+    opened = max(name.rfind("(", 0, start), name.rfind("[", 0, start))
+    if opened < 0:
+        return False
+    closed = min(
+        (where for where in (name.find(")", end), name.find("]", end)) if where >= 0),
+        default=-1,
+    )
+    if closed < 0:
+        return False
+    return name[opened + 1 : closed].strip() != name[start:end]
+
+
+def _stands_apart(text: str, last: bool) -> bool:
+    """True when only separators lie between the year and the end of ``text``."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    return (stripped[-1] if last else stripped[0]) in _YEAR_SEPARATORS
 
 
 def _agreed_credit(credits: Iterable[tuple[str, ...]]) -> tuple[str, ...]:

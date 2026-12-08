@@ -640,6 +640,26 @@ def album_is_transcoded(
     return median_decay_db >= ALBUM_DECAY_DB and median_ceiling_db <= ALBUM_CEILING_DB
 
 
+def album_majority_convicted(convicted: int, of: int) -> bool:
+    """Report whether most of the album's own files were convicted on their own audio.
+
+    The necessary condition for calling an album a transcode, and it exists
+    because the three signs above are not alike. A wall count and a grid count
+    are already majorities of *files*: each file they count was convicted by
+    its own reading, so they carry this condition on their own. The three
+    medians are three separate statements over one population, and nothing
+    pairs them — the tracks that supply the fall need not be the tracks that
+    supply the floor, so every line can be crossed while no track of the album
+    crosses the combination. An album of four files, each absolved by its own
+    audio, was convicted that way.
+
+    So the album may be summarised by a conviction its files earned, and never
+    by one only their medians spell out. It narrows and cannot widen: each
+    route it guards counts files that are convicted here too.
+    """
+    return convicted * 2 > of
+
+
 def is_borderline(decay_db: float, ceiling_db: float) -> bool:
     """Report whether this missed conviction by a hair, either way.
 
@@ -665,9 +685,15 @@ def is_borderline(decay_db: float, ceiling_db: float) -> bool:
 def judge_album(analyses: Sequence[TrackAnalysis]) -> AlbumVerdict:
     """Return what an album is, from every track that could be measured.
 
-    The album decides, not the loudest track: the median of the per-track wall
-    falls is weighed with the median top-band level (``album_is_transcoded``),
-    and a lossless container that fails either was lossy before it arrived.
+    The album decides, not the loudest track: a majority of its files cut at a
+    wall, a majority caught by their framing, or the median of the per-track
+    wall falls weighed with the median top-band level
+    (``album_is_transcoded``).
+
+    And whichever of the three answers, most of the album's own files must have
+    been convicted on their own audio (``album_majority_convicted``). The word
+    is a summary of the files and never evidence about any of them: what each
+    file is called comes from its own row.
     """
     tracks = tuple(judge(analysis) for analysis in analyses)
     drops = [
@@ -687,8 +713,8 @@ def judge_album(analyses: Sequence[TrackAnalysis]) -> AlbumVerdict:
     # and of no others. A wall below 19 kHz is not evidence against an MP3 —
     # it is what an MP3 is — so a folder holding ten honest MP3s and one FLAC
     # bonus track must not answer the question with the MP3s: ten walls
-    # against eleven tracks would convict the album, and the untouched FLAC
-    # would be written `[Lossy]` on disk along with it.
+    # against eleven tracks would convict the album, and a shelf of honest
+    # rips would be announced as a fake on evidence that was never about them.
     inside_lossless = tuple(
         (analysis, track)
         for analysis, track in zip(analyses, tracks, strict=True)
@@ -762,7 +788,12 @@ def judge_album(analyses: Sequence[TrackAnalysis]) -> AlbumVerdict:
     framed = sum(
         1 for analysis, _ in inside_lossless if convicted_by_frame_grid(analysis.frame_grid)
     )
-    if (
+    # What the album may be called at all: a majority of its own files,
+    # convicted each by its own audio. Guarding the three signs together rather
+    # than the medians alone, so a sign added later cannot convict an album
+    # whose files were never convicted — which is the whole defect here.
+    convicted = sum(1 for _, track in inside_lossless if track.encoding is Encoding.TRANSCODED)
+    if album_majority_convicted(convicted, len(inside_lossless)) and (
         walls * 2 > len(inside_lossless)
         or framed * 2 > len(inside_lossless)
         or album_is_transcoded(median_drop, median_ceiling, median_floor)
