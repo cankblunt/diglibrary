@@ -38,14 +38,13 @@ class Diglibrary < Formula
   # here as well so `brew install` refuses before it builds anything.
   depends_on "ffmpeg"
   depends_on :macos
-  depends_on "numpy"
-  # 3.13 rather than the project's declared floor of 3.12, because Homebrew's
-  # `numpy` is only built for the interpreters Homebrew currently ships — 3.13
-  # and 3.14 — and this formula borrows that build rather than compiling one.
+  # 3.14 rather than the project's declared floor of 3.12, because the numpy
+  # wheel below is built for one interpreter and this names the one it is for.
+  # The two are checked against each other by the packaging tests, since a
+  # disagreement here is an install that cannot work on anybody's machine.
   # It is not a wider promise than the PyPI route already makes: `pipx install
-  # diglibrary` uses whichever interpreter `brew install python` brought, which
-  # is the same one.
-  depends_on "python@3.13"
+  # diglibrary` uses whichever interpreter the machine offers as default.
+  depends_on "python@3.14"
 
   resource "bottle" do
     url "https://files.pythonhosted.org/packages/7a/71/cca6167c06d00c81375fd668719df245864076d284f7cb46a694cbeb5454/bottle-0.13.4.tar.gz"
@@ -55,6 +54,29 @@ class Diglibrary < Formula
   resource "mutagen" do
     url "https://files.pythonhosted.org/packages/df/70/1675da133ea92227da41bf5b24e1c66be597ff736a1533ade41da986852f/mutagen-1.48.1.tar.gz"
     sha256 "8f95637ab9f6f305cec6bd1294e197debe207998e3e068596563c74f86b0a173"
+  end
+
+  # numpy arrives as a wheel, not as Homebrew's own build and not as source.
+  # Borrowing Homebrew's build tied this formula to the interpreters Homebrew
+  # happens to build numpy for, and when that set moved the formula named a
+  # series the build no longer had: it could not install at all, while an
+  # install that already existed lost the directory its `.pth` pointed at and
+  # failed on `ModuleNotFoundError` at every launch. That build also charged
+  # every install for a compiler toolchain and a BLAS, both of which this wheel
+  # carries inside it; compiling numpy here would charge for the compiler
+  # instead. `macosx_11_0` and `macosx_10_15` are the oldest systems the wheels
+  # cover, so this reaches as far back as Homebrew itself does.
+  resource "numpy" do
+    on_arm do
+      url "https://files.pythonhosted.org/packages/18/46/5d1c70b54257a56b3137d6fcc90c6db306f6177c02951eac7ebb42e7e1c7/numpy-2.5.5-cp314-cp314-macosx_11_0_arm64.whl",
+          using: :nounzip
+      sha256 "7ca51125c76817de53473dae31ddc17213776472761bea9cca68a1a0037a4827"
+    end
+    on_intel do
+      url "https://files.pythonhosted.org/packages/6a/9a/f1493d897f51947644c45516ba63a67e66a7b06692f930fe37c58346cfbd/numpy-2.5.5-cp314-cp314-macosx_10_15_x86_64.whl",
+          using: :nounzip
+      sha256 "ab3ff087826c49d07953d0219eb00663ce5b1a0ef0a6b757e1ac041b09387428"
+    end
   end
 
   resource "proxy-tools" do
@@ -103,24 +125,19 @@ class Diglibrary < Formula
   end
 
   def install
-    # numpy is a Homebrew dependency rather than a resource: building it from
-    # source inside this virtualenv costs minutes and a working compiler
-    # toolchain, for a build Homebrew already keeps. A `.pth` file is what lets
-    # the virtualenv see it, and it is written for the one interpreter this
-    # formula was built against.
-    series = "3.13"
-    virtualenv_install_with_resources(using: "python@#{series}")
-
-    site = formula_opt_prefix("numpy")/Language::Python.site_packages("python#{series}")
-    # Refused rather than installed. Pointed at a folder Homebrew's numpy does
-    # not build for, the formula compiles, installs, passes its own build, and
-    # every launch fails on `ModuleNotFoundError: numpy`. A path that is not
-    # there is a fact this can check, and the day Homebrew moves numpy off this
-    # series it must stop here rather than ship an application that cannot
-    # start.
-    odie "numpy has no #{series} build at #{site}; this formula's python must match it" \
-      unless site.directory?
-    (libexec/Language::Python.site_packages("python#{series}")/"homebrew-numpy.pth").write "#{site}\n"
+    # Every resource but numpy is a source archive, which is what Homebrew's
+    # installer expects. numpy is held back from that pass and installed from
+    # its wheel afterwards: `pip_install` appends a wheel's own filename only
+    # for a `py3-none-any` one, and stages every other resource by unpacking
+    # it — which would hand pip a directory that is not an installable tree.
+    # `:nounzip` above keeps the wheel a file, and this hands it over as one.
+    # The interpreter is not named again here. Homebrew finds the one this
+    # formula depends on, and raises if there is more than one, so the series
+    # is stated in exactly one place and a bump cannot land in half of them.
+    venv = virtualenv_install_with_resources(without: "numpy")
+    resource("numpy").stage do
+      venv.pip_install Dir["*.whl"].fetch(0)
+    end
   end
 
   test do

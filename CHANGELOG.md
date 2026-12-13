@@ -4,6 +4,13 @@ What changed, grouped by what it means for your files and your screen rather
 than by where the code moved. It begins with the changes that make up 1.7.0;
 earlier versions are not described here.
 
+## Unreleased
+
+### Fixed
+
+- `brew install diglibrary` works again. The formula borrowed the numpy build Homebrew keeps, and Homebrew builds that package only for the interpreters it currently ships; when that set moved on, the formula went on naming an interpreter the build no longer had, and the install refused before it started. It carries its own numpy now, so nothing about it depends on a choice made elsewhere. If you installed through Homebrew earlier and the command began failing on a missing module, reinstalling it repairs that: nothing in your library or your settings is touched either way, and the `pipx` route was never affected.
+- A Homebrew install no longer downloads a compiler and a maths library it never uses — a little over 200 MB less to fetch, and around four times that less on disk.
+
 ## 1.13.1
 
 ### Fixed
