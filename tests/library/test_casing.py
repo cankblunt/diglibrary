@@ -179,7 +179,7 @@ def test_a_credited_name_inside_a_title_is_written_as_the_name_is() -> None:
 
 def test_shouting_is_capitals_from_end_to_end() -> None:
     assert is_shouted("ZUNTO QUE TE PLIMO")
-    assert not is_shouted("MPB Na Praça")
+    assert not is_shouted("MPB Na Zorvanda")
     assert not is_shouted("A")
 
 
@@ -260,7 +260,7 @@ def test_the_words_between_two_credited_names_answer_to_the_rule() -> None:
         ("iZorvo", "iZorvo"),
         ("Três LPs", "Três LPs"),
         # Ordinary accented words are untouched.
-        ("Ação Na Praça", "Ação na Praça"),
+        ("Ação Na Zorvanda", "Ação na Zorvanda"),
     ],
 )
 def test_a_capital_no_name_is_spelled_with_is_lowered(typed, written) -> None:

@@ -5,10 +5,12 @@ import logging
 import os
 import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import local as thread_local
 
 from diglibrary.application.contracts import ReleaseMetadata, written_credit
 from diglibrary.database.connection import Database
@@ -17,6 +19,7 @@ from diglibrary.database.serialization import (
     deserialize_release,
     serialize_release,
 )
+from diglibrary.library.casing import normalize_album_names
 from diglibrary.library.executor import AppliedOperation
 from diglibrary.library.fingerprint import AudioFingerprint
 from diglibrary.library.models import AlbumUnit
@@ -515,6 +518,29 @@ def _catalogue_ever_answered_sql(unit: str) -> str:
          WHERE ident.album_unit_id = {unit} AND rel.source != 'tags')"""
 
 
+@dataclass(frozen=True, slots=True)
+class _ShelfFacts:
+    """Purpose: hold the per-album facts of one whole-shelf read.
+
+    Responsibilities: answer the rating, the corrections and whether a
+    catalogue ever answered, for the albums it was read over. Boundaries: it
+    decides nothing and never writes; it lives for one block and one thread.
+    Dependencies: none. Collaborators: ``LibraryStore.reading_the_whole_shelf``
+    and the three readers that consult it. Constraints: ``ratings`` holds every
+    album the read covered, cleared ones included, so that *this album was not
+    in the snapshot* can be told from *this album has no rating* — an absence
+    mistaken for an answer is how a batched read starts lying.
+    """
+
+    ratings: Mapping[int, int | None]
+    corrections: Mapping[int, tuple[dict[str, object], ...]]
+    answered: frozenset[int]
+
+    def covers(self, unit_id: int) -> bool:
+        """Whether this snapshot was read over the album in question."""
+        return unit_id in self.ratings
+
+
 class LibraryStore:
     """Purpose: record the library's history so work is never repeated or lost.
 
@@ -532,6 +558,92 @@ class LibraryStore:
         """Create a store over an already-initialized database."""
         self._database = database
         self._logger = logger
+        # The facts a whole-shelf read asks of every album at once, while such
+        # a read is open — see ``reading_the_whole_shelf``. Thread-local,
+        # because the window reads the shelf while the restore and a scan write
+        # to it on threads of their own, and a snapshot one thread took is an
+        # answer about a moment another thread has already left behind.
+        self._batch = thread_local()
+
+    @contextmanager
+    def reading_the_whole_shelf(self) -> Iterator[None]:
+        """Answer the per-album facts of this block from one read each.
+
+        Three facts are asked once per album by the payload every card is built
+        from — the rating, the manual corrections, and whether a catalogue ever
+        answered — and each of them opened its own connection. Measured on a
+        real shelf of 2,536 albums, one dashboard read opened **15,268**
+        connections and spent 4.1 of its 6.7 seconds doing nothing but opening
+        and closing them; the same facts asked once each for the whole shelf
+        take 113 milliseconds. The cost is in the round trips, not the queries.
+
+        **Scoped to one block, and to the thread that opened it.** A snapshot
+        kept on the store would be a second copy of the rating that goes stale
+        the first time the user presses a star — which is the defect the comment
+        on that field in `_album_summary` already warns about. This one cannot:
+        it is taken when the block opens, dropped when it closes, and invisible
+        to every other thread. Nothing inside the block may write, for the same
+        reason; `state` is a read and nothing else.
+
+        An album the snapshot does not cover — recorded by a scan after it was
+        taken, or cleared — falls through to the query it would have asked
+        anyway, so the answer is never *absent* because it was never read.
+        """
+        if getattr(self._batch, "facts", None) is not None:
+            # Already inside one. Nesting would drop the outer snapshot on the
+            # inner block's exit and leave the rest of the read asking per
+            # album, which is the bug this exists to remove, silently.
+            yield
+            return
+        self._batch.facts = self._shelf_facts()
+        try:
+            yield
+        finally:
+            self._batch.facts = None
+
+    def _shelf_facts(self) -> "_ShelfFacts":
+        """Read, in one connection, the three facts a card needs per album."""
+        with self._database.connect() as connection:
+            # The shelf and nothing else, like every other read about the
+            # library: an album the user took off is not on any screen this
+            # snapshot is read for, and it falls through to its own query if
+            # something asks anyway.
+            known = {
+                int(row[0]): row[1]
+                for row in connection.execute(
+                    "SELECT id, rating FROM album_units WHERE cleared_at IS NULL"
+                )
+            }
+            corrections: dict[int, list[dict[str, object]]] = {}
+            for row in connection.execute(
+                "SELECT album_unit_id, field, track_position, value, replaced, release_key "
+                "FROM manual_corrections ORDER BY album_unit_id, field, track_position"
+            ):
+                corrections.setdefault(int(row[0]), []).append(
+                    {
+                        "field": row[1],
+                        "track_position": row[2],
+                        "value": row[3],
+                        "replaced": row[4],
+                        "release_key": row[5],
+                    }
+                )
+            answered = {
+                int(row[0])
+                for row in connection.execute(
+                    f"SELECT u.id FROM album_units u "
+                    f"WHERE u.cleared_at IS NULL AND {_catalogue_ever_answered_sql('u.id')}"
+                )
+            }
+        return _ShelfFacts(
+            ratings=known,
+            corrections={unit: tuple(rows) for unit, rows in corrections.items()},
+            answered=frozenset(answered),
+        )
+
+    def _facts_now(self) -> "_ShelfFacts | None":
+        """The open whole-shelf snapshot on this thread, if a read has one."""
+        return getattr(self._batch, "facts", None)
 
     # --- what is on disk --------------------------------------------------
 
@@ -869,20 +981,39 @@ class LibraryStore:
         return frozenset(row[0] for row in rows)
 
     def shelf(self) -> tuple[dict[str, object], ...]:
-        """Return what every card needs, from columns, without reading one file.
+        """Return what every card needs, without reading one file.
 
         The shelf as the database already holds it: `metadata_releases` keeps
         the title, the credit and the date in columns of their own, so drawing
-        the Library asks for no JSON payload, no folder walk and no matcher.
-        Reading every album back is orders of magnitude slower, and it is work
-        the first sight of the window does not need.
+        the Library asks for no folder walk and no matcher. Reading every album
+        back is orders of magnitude slower, and it is work the first sight of
+        the window does not need.
+
+        **The name, though, is cased before it is handed over, and that needs
+        the release.** A column holds the title the catalogue published; a card
+        drawn from the album itself holds the title in this project's own case,
+        and on a real shelf the two disagreed on more than a quarter of the
+        rows — a word capitalised on one and not on the other, over a folder
+        named the second way. One fact in two forms is what
+        `normalize_album_names` exists to stop, and the column was the one
+        place that drew the shelf's name without asking it.
+
+        Neither half of the rule can be computed from the columns alone: the
+        title's case depends on the names credited on the release, and on the
+        language of the release as a whole, which is read from its track
+        titles. Measured over a real shelf, casing the column with nothing but
+        itself still disagreed with the settled card on 1.0% of the rows, and
+        those names would then disagree with the folders on the disk. So the
+        payload is read, decoded and cased by the same function the settled
+        card uses, and a row whose payload is absent or unreadable keeps its
+        columns rather than guessing.
 
         Oldest row first, like `library_units`, because the window reverses it.
         """
         with self._database.connect() as connection:
             rows = connection.execute(f"""
                 SELECT u.id, u.folder_path, u.state, u.track_count, u.origin, u.rating,
-                       r.title, r.primary_artist,
+                       r.title, r.primary_artist, r.payload, r.source_release_id,
                        -- The album's own year first, exactly as the settled card
                        -- reads it: a shelf whose year changes when the
                        -- album is read back is a shelf that was lying in one of
@@ -913,18 +1044,46 @@ class LibraryStore:
                 # The user's rating, read here so the first sight of the shelf
                 # already carries it.
                 "rating": row[5],
-                "title": row[6],
-                "artist": row[7],
+                **self._shelf_name(row[6], row[7], row[8]),
+                # Which release on the source this row names, so the card's
+                # own menu can offer the page it was identified from. The card
+                # read back off the disk offers it, and a shelf row that did
+                # not would be the same menu missing one entry.
+                "source_release_id": row[9],
                 # Only the year reaches a card, and `released_on` is a date
                 # string; parsing it here keeps the window from learning what
                 # shape this column has.
-                "year": int(row[8][:4]) if row[8] and row[8][:4].isdigit() else None,
-                "source": row[9],
-                "confidence": row[10],
-                "catalogue_asked": bool(row[11]),
+                "year": int(row[10][:4]) if row[10] and row[10][:4].isdigit() else None,
+                "source": row[11],
+                "confidence": row[12],
+                "catalogue_asked": bool(row[13]),
             }
             for row in rows
         )
+
+    def _shelf_name(self, title: str | None, artist: str | None, payload: str | None) -> dict:
+        """The album's title and credit in the case the settled card draws them.
+
+        Asked of the release rather than of the two columns beside it, because
+        the case of a title is decided by the names credited on the release and
+        by the language of its tracks — see ``shelf``. The columns are the
+        answer when there is no release to ask, and when the one on record
+        cannot be read: a shelf that opens is worth more than a name in the
+        preferred case, and the album itself still corrects it when opened.
+        """
+        if not payload:
+            return {"title": title, "artist": artist}
+        try:
+            release = normalize_album_names(release_in_latin_spelling(deserialize_release(payload)))
+        except Exception:
+            # One album whose cached release cannot be read must not cost the
+            # rest of the shelf: this runs for every row before the window
+            # opens, and a raise here empties the Library. Not reported per
+            # row either, which would be a line per album on a shelf whose
+            # cache a schema change made unreadable — `release()` reports the
+            # one album that is actually being worked on.
+            return {"title": title, "artist": artist}
+        return {"title": release.title, "artist": written_credit(release.artists)}
 
     def known_parents(self) -> tuple[Path, ...]:
         """Return the folders albums have been found in, most recently seen first.
@@ -967,12 +1126,35 @@ class LibraryStore:
         this build knows, so a source added later is a catalogue by default.
         The one source that is not a catalogue is the files' own tags, and it
         is the one that names itself.
+
+        A whole-shelf read answers it from its own snapshot — see
+        ``reading_the_whole_shelf``.
         """
+        facts = self._facts_now()
+        if facts is not None and facts.covers(unit_id):
+            return unit_id in facts.answered
         with self._database.connect() as connection:
             row = connection.execute(
                 f"SELECT {_catalogue_ever_answered_sql('?')}", (unit_id,)
             ).fetchone()
         return bool(row[0])
+
+    def rating_of(self, unit_id: int) -> int | None:
+        """Return what the user thinks of one album, or nothing if unrated.
+
+        A column of its own rather than the whole row, because this is asked
+        once per card and `unit_by_id` builds a `StoredUnit` to be thrown away.
+        A whole-shelf read answers it from its own snapshot — see
+        ``reading_the_whole_shelf``.
+        """
+        facts = self._facts_now()
+        if facts is not None and facts.covers(unit_id):
+            return facts.ratings[unit_id]
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT rating FROM album_units WHERE id = ?", (unit_id,)
+            ).fetchone()
+        return row[0] if row else None
 
     def identification_for(self, unit_id: int) -> dict[str, object] | None:
         """Return the identification standing for one album, newest first.
@@ -3142,7 +3324,15 @@ class LibraryStore:
             return int(cursor.rowcount or 0)
 
     def corrections(self, unit_id: int) -> tuple[dict[str, object], ...]:
-        """Return every manual correction recorded for one album."""
+        """Return every manual correction recorded for one album.
+
+        Asked four times per album by the payload a card is built from, so a
+        whole-shelf read answers it from its own snapshot — see
+        ``reading_the_whole_shelf``.
+        """
+        facts = self._facts_now()
+        if facts is not None and facts.covers(unit_id):
+            return facts.corrections.get(unit_id, ())
         with self._database.connect() as connection:
             rows = connection.execute(
                 "SELECT field, track_position, value, replaced, release_key "

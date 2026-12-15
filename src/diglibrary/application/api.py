@@ -1805,15 +1805,32 @@ class LibraryApi:
         take_copy(self._database, self._database_copies, self._logger)
 
     def _restore_each(self) -> int:
-        """Read every recorded album back, counting the ones that came.
+        """Sight every recorded album, and read back the ones a column cannot answer for.
 
         **The ones that still need an answer go first.** The shelf is already
         on screen from the database, so this pass exists to fill in what a
         column cannot hold — and the only thing a column cannot hold is the
         pairing, which the window draws for an album that is *not* organized.
-        Those are usually few, so what is being waited for arrives early. The
-        organized ones follow behind, where finishing early costs nothing and
-        finishing late costs nothing either.
+        Those are usually few, so what is being waited for arrives early.
+
+        **And the organized ones are no longer read back at all.** That was the
+        half of the decision to draw this shelf from columns that nobody
+        returned to. Reading an album back rebuilds its decision by running the
+        matcher again over a release the database already holds, which costs
+        about 40 ms an album — on a shelf of a few thousand, most of the two
+        minutes this pass took, to compute a pairing badge that neither shelf
+        view draws for an organized album. Worse than the wait: an album read
+        back stops being a light row, so every later read of the dashboard paid
+        for it, and a refresh went from half a second to six.
+
+        What they still get is the sighting — the folder followed, the files
+        recorded, the measurements read — because those are writes, and the
+        repair that keeps a renamed album findable is one of them.
+
+        Named by the one state whose card is complete without a pairing, and
+        not by the ones that need it, on purpose: a state added later falls on
+        the side that reads the album back, which is the slow answer and the
+        right one.
         """
         restored = 0
         # An album whose folder is *missing* comes first of all. Its card is
@@ -1862,6 +1879,12 @@ class LibraryApi:
                             "folder": str(stored.folder_path),
                         },
                     )
+                    continue
+                if stored.state == "organized":
+                    # Its row draws the whole card. Sighted and left on the
+                    # shelf; `_bring_in` reads it back the moment it is opened,
+                    # which is the door that exists for exactly this.
+                    self._sight_unit(stored)
                     continue
                 if self._restore_unit(stored):
                     restored += 1
@@ -2178,6 +2201,36 @@ class LibraryApi:
         with self._albums_lock:
             if stored.unit_id in self._albums:
                 return False
+        sighted = self._sight_unit(stored)
+        if sighted is None:
+            return False
+        unit, unit_id = sighted
+        state = self._state_on_record(unit, unit_id, stored.state)
+        # Checked again, at the moment of writing. The guard at the top of this
+        # method is the right rule in the wrong place: between it and here a whole
+        # folder is read off the disk, and the scan can put that album in during
+        # the read.
+        return self._remember_if_absent(unit_id, state)
+
+    def _sight_unit(self, stored: StoredUnit) -> tuple[AlbumUnit, int] | None:
+        """Find one recorded album on the disk and write down what it holds now.
+
+        The half of a restore that is about the *disk*, split from the half
+        that rebuilds a decision, because a shelf drawn from columns needs only
+        this one. Every write the restore has always done happens here — the
+        folder is followed, the unit and its files are recorded, and what the
+        audio already measured is read back — so an album sighted and not read
+        back is still an album this application has looked at today.
+
+        Keeping that split matters beyond speed: the repair that keeps a
+        renamed album findable is this write. Every launch rewrites the weights
+        of every album still sitting where its row says, which is what closes
+        the window between an apply and the search that compares those weights.
+        Rebuilding the decision is what costs; the sighting is what repairs.
+
+        Returns nothing when the folder cannot be found or holds nothing
+        readable, and says which of the two it was.
+        """
         # **Followed before it is read.** Scanning the recorded path would
         # raise on an album that was moved, and this is the door every gesture
         # goes through — so any following done later would be unreachable for
@@ -2188,7 +2241,7 @@ class LibraryApi:
                 "A recorded album is not where it was and was not found; not restored.",
                 extra={"operation": "api.library.restore", "folder": str(stored.folder_path)},
             )
-            return False
+            return None
         units = [unit for unit in self._pipeline.scanner.scan(folder) if unit.folder_path == folder]
         if not units:
             # The folder is there and holds no album this app can read. Said,
@@ -2198,7 +2251,7 @@ class LibraryApi:
                 "A recorded album folder held nothing readable; not restored.",
                 extra={"operation": "api.library.restore", "folder": str(stored.folder_path)},
             )
-            return False
+            return None
         unit = units[0]
         unit_id = self._store.record_unit(unit)
         # What this album's audio already measured, before anything is planned
@@ -2208,17 +2261,14 @@ class LibraryApi:
         # word about it, and every bitrate that is provably its own. This is a
         # read of the store — no ffmpeg, no network.
         self._facts_from_store([unit])
-        state = self._state_on_record(unit, unit_id, stored.state)
-        # Checked again, at the moment of writing. The guard at the top of this
-        # method is the right rule in the wrong place: between it and here a whole
-        # folder is read off the disk, and the scan can put that album in during
-        # the read.
-        if not self._remember_if_absent(unit_id, state):
-            return False
+        # Where the album came from, which the card's chip reads whether the
+        # album is in memory or still a row: it hangs off the sighting rather
+        # than off the reading back, or a downloaded album left on the shelf
+        # would wear the chip of a scanned one.
         with self._albums_lock:
             if stored.origin == "downloaded":
                 self._downloaded.add(unit_id)
-        return True
+        return unit, unit_id
 
     def _state_on_record(self, unit: AlbumUnit, unit_id: int, row_state: str) -> "_AlbumState":
         """Rebuild an album as it was last decided, from its row and its record, asking nobody.
@@ -5101,9 +5151,21 @@ class LibraryApi:
         whole library, and a button that undoes that for everything at once
         would give the guarantee back with one click.
         """
+        # **A row is read back first, because this is the gesture an organized
+        # album's own menu offers.** The shelf no longer reads an organized
+        # album back at start-up, so the album this is pressed on is usually
+        # still a row — and reading the map alone answered `Unknown album.` for
+        # every finished album the user had not opened in this session.
+        #
+        # Only when it is *not* in memory. The door also follows an album that
+        # moved, and this gesture reports that move itself, further down: going
+        # through the door for an album already in memory would follow it
+        # silently and leave this answer saying nothing happened.
         state = self._albums.get(unit_id)
         if state is None:
-            return {"ok": False, "error": "Unknown album."}
+            state = self._bring_in(unit_id)
+        if state is None:
+            return self._why_it_will_not_open(unit_id)
         if not (state.organized or state.applied):
             return {"ok": False, "error": "This album is already planned."}
         # Before anything is replaced, and before the folder is even looked for:
@@ -6914,7 +6976,13 @@ class LibraryApi:
         log rather than by a number remembered from an earlier measurement.
         """
         started = time.perf_counter()
-        albums = [self._album_summary(state) for state in self._album_snapshot()]
+        # Three of the facts below are asked once per album, and each of them
+        # opened a connection of its own: on a shelf of two and a half thousand
+        # albums that was fifteen thousand connections and four seconds of
+        # nothing but opening them. Inside this block they are read once for
+        # the whole shelf. It is a read and only a read.
+        with self._store.reading_the_whole_shelf():
+            albums = [self._album_summary(state) for state in self._album_snapshot()]
         # And the ones still only on the shelf, in the same order the rows came
         # in, so the reverse below puts the newest first for both.
         with self._albums_lock:
@@ -8186,6 +8254,16 @@ class LibraryApi:
         before a verdict is written so it can be compared with the same reading
         after.
         """
+        # **Every row this audio is on, not only the ones in memory.** The
+        # shelf leaves an organized album as a row until it is opened, and
+        # those are exactly the albums this asks about — so walking the map
+        # alone would answer about whichever copies the user happened to have
+        # opened, and the other copy of one album would keep a name the word
+        # just changed. Read back here, which also puts them in the map the two
+        # methods below walk, so one reading serves all three.
+        for stored in self._store.units_by_signature(unit_signature):
+            if stored.unit_id not in self._albums and stored.state == "organized":
+                self._bring_in(stored.unit_id)
         named: dict[int, frozenset[str]] = {}
         for state in self._album_snapshot():
             if state.unit.unit_signature != unit_signature:
@@ -9443,8 +9521,7 @@ class LibraryApi:
 
     def _rating_of(self, unit_id: int) -> int | None:
         """The rating this album was given, or ``None`` where it has none."""
-        stored = self._store.unit_by_id(unit_id)
-        return stored.rating if stored else None
+        return self._store.rating_of(unit_id)
 
     def rate_album(self, unit_id: int, rating: int | None = None) -> dict[str, object]:
         """Record a rating for one album, from 1 to 5.
@@ -9504,6 +9581,12 @@ class LibraryApi:
         outcome = state.outcome
         release = _shown(outcome.candidate.release if outcome.candidate else None)
         paired, total, files_unpaired, tracks_unpaired = _match_counts(outcome)
+        # Asked once. The two fields below are the same question — what the
+        # user has added past the catalogue's last track — and asking it twice
+        # read the corrections of every album on the shelf a second time.
+        positions_added = self._extra_positions(
+            state.unit_id, outcome.candidate.release if outcome.candidate else None
+        )
         return {
             # How much of this album is settled, in one number: every file
             # holding a track and every track holding a file. It is the
@@ -9547,14 +9630,11 @@ class LibraryApi:
             # and a ceiling that ignored them would make two unlisted files
             # compete for one place.
             "next_position": (
-                next_free_position(outcome.candidate.release)
-                + len(self._extra_positions(state.unit_id, outcome.candidate.release))
+                next_free_position(outcome.candidate.release) + len(positions_added)
                 if outcome.candidate is not None
                 else 1
             ),
-            "extra_positions": self._extra_positions(
-                state.unit_id, outcome.candidate.release if outcome.candidate else None
-            ),
+            "extra_positions": positions_added,
             # Whether the given numbering has moved a track the catalogue
             # numbered. The screen has to say this out loud: the folder then
             # carries numbers that disagree with the release named in its own
@@ -12177,6 +12257,13 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
     only for an album that is not organized, and an album that is not organized
     is one the restore reads back first.
 
+    That claim held for every field but the two that name the album, and for
+    more than a quarter of a real shelf it was false: the columns carry the
+    title the catalogue published and the settled card carries it in this
+    project's own case. `shelf` cases them now, which is why the name arrives
+    on the row rather than being cased here — the case of a title is decided
+    by the release, and the release is what the store has.
+
     `looked_at` is whether a catalogue ever answered for this album, which is
     exactly whether the row found a release to join.
     """
@@ -12206,7 +12293,6 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
         # drawn from columns that did not carry it would answer `undefined` —
         # falsy, and therefore the sentence this field exists to stop.
         "catalogue_asked": bool(row.get("catalogue_asked")),
-        "applied": False,
         "written": False,
         "planned_again": False,
         # A row read back from the database is an album no gesture of this
@@ -12218,6 +12304,14 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
         "rejected": row.get("state") == "skipped",
         "held": False,
         "applicable": False,
+        # **What the album read back off the disk says, which is the row's own
+        # state.** `_state_on_record` gives an organized album `applied=True`
+        # whatever session organized it, so a row answering False is the one
+        # disagreement that reaches a gesture rather than a word: the card's
+        # menu offers `Reject` while this is False, and the gesture refuses it
+        # on an album that is already organized. The menu offered it for as
+        # long as the row had not been read back.
+        "applied": row.get("state") == "organized",
         "match_paired": None,
         "match_total": None,
         "match_percent": None,
@@ -12227,7 +12321,17 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
         "names_agreeing": None,
         "names_compared": None,
         "cover_pending": False,
-        "url": None,
+        # The page this album was identified from, built from the two columns
+        # that name it rather than left out: the card's menu offers `View on
+        # <source>` only where there is a url, so a row without one is that
+        # entry missing until the album is opened.
+        "url": (
+            _source_url(
+                _Linked(MetadataSourceId(str(row["source"])), str(row["source_release_id"]))
+            )
+            if row.get("source") and row.get("source_release_id")
+            else None
+        ),
         "proof": None,
         "witnesses": (),
         "positions": {},

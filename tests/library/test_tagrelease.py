@@ -459,8 +459,8 @@ def test_who_an_album_read_from_its_files_is_credited_to(credits, expected) -> N
         ("1979 - Coletanea", 1979),
         # A date is not the album's year, and the same year said twice — once
         # between separators and once inside a date — is still one year.
-        ("Zorvo - Coletanea, Praca 1979-10-16 [MP3 320]", None),
-        ("Zorvo - 1979 - Coletanea, Praca 1979-10-16 [MP3 320]", 1979),
+        ("Zorvo - Coletanea, Zorvanda 1979-10-16 [MP3 320]", None),
+        ("Zorvo - 1979 - Coletanea, Zorvanda 1979-10-16 [MP3 320]", 1979),
         ("Zorvo - Coletanea 1979/10 [FLAC]", None),
         ("Zorvo - Coletanea (Ao vivo, 1979-1980) [FLAC]", None),
         # The form this app writes outranks a year left over from the name the

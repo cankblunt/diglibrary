@@ -112,12 +112,12 @@ def test_the_source_is_a_real_hyperlink(tmp_path: Path) -> None:
 
 def test_a_name_a_catalogue_published_survives_the_report(tmp_path: Path) -> None:
     """Titles carry ampersands, accents and quotes; XML carries none of them raw."""
-    album = _album(album="Zé & Plimbyra", folder=(Run('Cê "na praça" — 1º', Ink.ADDED),))
+    album = _album(album="Zé & Plimbyra", folder=(Run('Cê "na zorvanda" — 1º', Ink.ADDED),))
 
     rows = _rows(write_change_report(tmp_path / "changes.xlsx", (album,)))
 
     assert rows[1][0] == "Zé & Plimbyra"
-    assert rows[1][1] == 'Cê "na praça" — 1º'
+    assert rows[1][1] == 'Cê "na zorvanda" — 1º'
 
 
 def test_an_empty_run_still_produces_a_valid_file(tmp_path: Path) -> None:

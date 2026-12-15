@@ -4,10 +4,12 @@ What changed, grouped by what it means for your files and your screen rather
 than by where the code moved. It begins with the changes that make up 1.7.0;
 earlier versions are not described here.
 
-## Unreleased
+## 1.13.2
 
 ### Fixed
 
+- Opening the Library is quick again, and stays quick. Every album you had already organized was read back off the disk at start-up so that its pairing could be worked out afresh — a badge no view of the shelf draws for an organized album — which held the *Reading your library* banner up for minutes on a large library, and left every later redraw of the shelf rebuilding the same albums, so the window went on feeling slow long after the banner had gone. Those albums are still looked at: a folder that moved is still followed, and what each file weighs is still written down, which is what keeps an album you renamed yourself findable. What no longer happens is the part that cost. Measured on a library of a few thousand albums, the banner falls from about two minutes to under twenty seconds, and a redraw of the shelf — which every gesture ends with — from about six seconds to under a fifth of one. An album you open is read back exactly as before.
+- An album on the shelf is named from the first moment the way its own card names it. The shelf drew the title and the artist as the catalogue published them, while the album's card writes them in this application's own spelling, so on a large library more than a quarter of the cards changed their name a couple of minutes after the window opened — and where the two spellings differ, the folder on your disk usually carries the second one already. Two entries in the card's menu were wrong for as long as that lasted, as well: *Reject* was offered on an album already organized, which it refuses, and *View on …* was missing from an album that had a page to open.
 - `brew install diglibrary` works again. The formula borrowed the numpy build Homebrew keeps, and Homebrew builds that package only for the interpreters it currently ships; when that set moved on, the formula went on naming an interpreter the build no longer had, and the install refused before it started. It carries its own numpy now, so nothing about it depends on a choice made elsewhere. If you installed through Homebrew earlier and the command began failing on a missing module, reinstalling it repairs that: nothing in your library or your settings is touched either way, and the `pipx` route was never affected.
 - A Homebrew install no longer downloads a compiler and a maths library it never uses — a little over 200 MB less to fetch, and around four times that less on disk.
 

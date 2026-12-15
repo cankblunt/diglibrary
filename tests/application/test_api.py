@@ -1,6 +1,7 @@
 """End-to-end tests for the window's API, with every source faked and no window."""
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -3139,6 +3140,12 @@ def _reopen(api: LibraryApi) -> LibraryApi:
     """
     api._albums.clear()
     api._downloaded.clear()
+    # In the order the constructor does it. The shelf is drawn from the
+    # database *before* the restore runs, and leaving that out made this a
+    # restart that loses every album the restore does not read back — which
+    # was none of them while the restore read back all of them, and is every
+    # organized album now that it leaves those as rows.
+    api._draw_the_shelf()
     api._restore_library()
     return api
 
@@ -3219,12 +3226,16 @@ def test_restoring_the_library_asks_no_source_anything(tmp_path: Path) -> None:
     assert albums[0]["decision"] == "automatic"
 
 
-def test_an_album_whose_folder_has_gone_leaves_the_library(tmp_path: Path) -> None:
-    """An album scanned in a transit folder and filed afterwards leaves the shelf.
+def test_an_album_whose_folder_has_gone_is_kept_on_the_shelf_and_marked(tmp_path: Path) -> None:
+    """An album whose folder no longer answers keeps its card, wearing the mark.
 
-    A folder that is no longer where it was recorded is the normal end of that
-    journey, not a fault to report — marking every one of them would fill the
-    screen with notices about albums that simply arrived where they belong.
+    This asserted the opposite until the restart it is written against drew the
+    shelf as the constructor does. A folder that does not answer at this
+    instant is not an album that is gone — an unmounted disk, a cloud folder
+    mid-sync and a rename in the file manager all look identical here — so the
+    row is kept and marked, and only the user takes an album off this shelf.
+    Leaving it out of the first draw is what let the pass behind it clear the
+    row for good.
     """
     import shutil as _shutil
 
@@ -3237,7 +3248,10 @@ def test_an_album_whose_folder_has_gone_leaves_the_library(tmp_path: Path) -> No
     _scan_and_wait(api, library)
     _shutil.rmtree(library / "marina do acordeao - forro")
 
-    assert _reopen(api).state()["albums"] == []
+    albums = _reopen(api).state()["albums"]
+
+    assert len(albums) == 1, "the row is kept; nothing leaves the Library by itself"
+    assert albums[0]["folder_missing"] is True, "and it says so on the card"
 
 
 def test_clearing_an_album_from_the_library_outlives_the_window(tmp_path: Path) -> None:
@@ -7446,8 +7460,11 @@ def test_planning_again_reads_the_verdict_already_given_about_the_album(tmp_path
     # the button is the only way to ask for one.
     reopened = _api(tmp_path, source)
     _finish(reopened._restore_job, "restore")
-    organized = reopened._album_snapshot()[0]
-    assert organized.organized
+    # An organized album comes back as a row drawn from the database's columns,
+    # not as an album in memory: the restore sights it and leaves it there. The
+    # door is what reads it back, and it is what every gesture goes through.
+    organized = reopened._bring_in(int(reopened.state()["albums"][0]["unit_id"]))
+    assert organized is not None and organized.organized
 
     # The verdict, given on the bench about the whole album — and then the button.
     assert reopened.set_quality_verdict(organized.unit.unit_signature, "honest")["ok"]
@@ -11806,3 +11823,124 @@ def test_a_track_led_by_somebody_else_offers_its_credit_and_says_how_it_is_writt
         if operation["kind"] == "rename_file"
     ]
     assert sorted(renames) == ["01. Olga Hirt - Faixa 1.flac", "02. Faixa 2.flac"]
+
+
+def test_the_shelf_row_names_the_album_as_the_settled_card_names_it(tmp_path: Path) -> None:
+    """A card drawn from columns and the same card read back say one name.
+
+    The column holds the title the catalogue published and the album read back
+    holds it in this project's own case, so a shelf drawn from columns renamed
+    more than a quarter of a real library the moment the pass behind it reached
+    each album. The case of a title depends on the names credited on the
+    release and on the language of its tracks, so the row cannot compute it
+    from itself: the release is read and cased by the one function that cases
+    it anywhere.
+    """
+    library = _library(tmp_path)
+    # A title whose case this project changes, and a credit to decide it by.
+    published = _release("r1", (400, 900), title="Forró Na Zorvanda")
+    source = FakeSource(summaries=(published,), details={"r1": published})
+    api = _api(tmp_path, source)
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+    settled = api.state()["albums"][0]["title"]
+
+    # The same album after a restart, drawn from the database's columns alone.
+    row = _reopen(api).state()["albums"][0]
+
+    # The store's own answer first, so this refuses over the name and not over
+    # whether the album happened to be read back.
+    assert api._store.shelf()[0]["title"] == settled, (
+        "the shelf must name the album the way the settled card names it; "
+        f"the row says {api._store.shelf()[0]['title']!r} and the card says {settled!r}"
+    )
+    assert row["title"] == settled
+    assert row["settled"] is False, "and this is the row, not the album read back"
+
+
+def test_one_dashboard_read_does_not_open_a_connection_per_album(tmp_path: Path) -> None:
+    """What a dashboard read costs must not grow with the shelf.
+
+    Three of the facts a card is built from were asked once per album and each
+    opened a connection of its own — on a real shelf, fifteen thousand
+    connections for one read, and four of its six seconds spent opening and
+    closing them. Counted rather than timed, because a count is what the defect
+    was, and measured at two sizes rather than one: a threshold read at a single
+    album passes over a cost that is entirely per-album.
+    """
+
+    def connections_for(albums: int) -> int:
+        library = tmp_path / f"library-{albums}"
+        for index in range(albums):
+            folder = library / f"album {index}"
+            folder.mkdir(parents=True)
+            shutil.copy(FIXTURES / "tone.flac", folder / "aaa.flac")
+            shutil.copy(FIXTURES / "tone-long.flac", folder / "bbb.flac")
+        source = FakeSource(
+            summaries=(_release("r1", (400, 900)),),
+            details={"r1": _release("r1", (400, 900))},
+        )
+        api = _api(tmp_path / f"home-{albums}", source)
+        _scan_and_wait(api, library)
+        assert len(api.state()["albums"]) == albums, "the shelf holds what was scanned"
+
+        opened = 0
+        original = api._store._database.connect
+
+        @contextlib.contextmanager
+        def counting(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+            nonlocal opened
+            opened += 1
+            with original(*args, **kwargs) as connection:  # type: ignore[arg-type]
+                yield connection
+
+        api._store._database.connect = counting  # type: ignore[assignment]
+        try:
+            api.state()
+        finally:
+            api._store._database.connect = original  # type: ignore[assignment]
+        return opened
+
+    one = connections_for(1)
+    several = connections_for(4)
+
+    assert several == one, (
+        "a dashboard read must open the same connections whatever the shelf "
+        f"holds; it opened {one} for one album and {several} for four"
+    )
+
+
+def test_an_organized_album_comes_back_as_a_row_and_its_gestures_still_work(
+    tmp_path: Path,
+) -> None:
+    """A finished album is sighted and left on the shelf, and the menu still works.
+
+    Reading it back rebuilds its decision by running the matcher again over a
+    release the database already holds, for a pairing badge no shelf view draws
+    for an organized album — and it stopped the card being a light row, so every
+    later read of the dashboard paid for it. What it must not cost is the one
+    gesture that album's own menu offers.
+    """
+    library = _library(tmp_path)
+    source = FakeSource(
+        summaries=(_release("r1", (400, 900)),),
+        details={"r1": _release("r1", (400, 900))},
+    )
+    api = _api(tmp_path, source)
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+    unit_id = int(api.state()["albums"][0]["unit_id"])
+
+    reopened = _reopen(api)
+
+    assert unit_id not in reopened._albums, "an organized album is not read back"
+    assert unit_id in reopened._shelf, "it is on the shelf as a row"
+    row = reopened.state()["albums"][0]
+    assert row["organized"] is True
+    # The sighting still happened: what the files weigh is written down at
+    # every launch, which is what keeps a renamed album findable.
+    assert reopened._store.unit_by_id(unit_id) is not None
+    # And `Plan this album again`, which is what the card offers for one.
+    assert (
+        reopened.plan_anyway(unit_id)["ok"] is True
+    ), "the gesture an organized album's menu offers must work on a row"
