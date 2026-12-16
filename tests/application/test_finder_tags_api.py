@@ -10,6 +10,7 @@ from tests.application.test_api import (
     _api,
     _library,
     _release,
+    _reopen,
     _scan_and_wait,
 )
 
@@ -67,6 +68,44 @@ def test_the_list_offers_the_favourites_first(scanned) -> None:
 
     assert listed["favourites"] == [{"name": "EX", "color": 6}, {"name": "listen", "color": 1}]
     assert listed["others"] == [{"name": "Soul", "color": 0}]
+
+
+def test_the_list_is_true_when_spotlight_answers_nothing(tmp_path, monkeypatch) -> None:
+    """The album folders are what makes the list true while Spotlight is cold.
+
+    Spotlight is the first source and not a dependable one: measured on a real
+    machine, the first `mdfind` after a boot ran past the ten seconds it is
+    given and returned nothing, while every call after it answered in six
+    hundredths of a second. The folders are the other source, and they were
+    read from the albums held in memory — a set that is almost empty when a
+    window opens, now that the shelf is drawn from columns. The first dialog of
+    a session then offered no tags at all.
+
+    An album is a row on the shelf *or* a card in memory, never both, so this
+    asks it of a row: the case that was empty.
+    """
+    library = _library(tmp_path)
+    folder = next(path for path in library.iterdir() if path.is_dir())
+    _put(folder, "Soul", "EX\n6")
+    monkeypatch.setattr("diglibrary.library.finder_tags._spotlight", lambda: ())
+    source = FakeSource(
+        summaries=(_release("r1", (400, 900)),),
+        details={"r1": _release("r1", (400, 900))},
+    )
+    api = _api(tmp_path, source)
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+    unit_id = int(api.state()["albums"][0]["unit_id"])
+
+    reopened = _reopen(api)
+    assert unit_id not in reopened._albums, "the album is a row, which is the case that was empty"
+
+    listed = reopened.finder_tag_list()
+
+    offered = {tag["name"] for tag in (*listed["favourites"], *listed["others"])}
+    assert (
+        "Soul" in offered and "EX" in offered
+    ), f"the tags of the shelf's own folders must be offered; got {sorted(offered)}"
 
 
 def test_choosing_a_tag_plans_it_and_the_dialog_reads_both_sides(scanned) -> None:

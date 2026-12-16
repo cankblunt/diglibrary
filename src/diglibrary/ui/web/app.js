@@ -843,6 +843,13 @@ function renderBatchButton() {
 // of them at once would bury the "finished" event behind them. Only a card
 // that is actually on screen asks for its picture.
 
+// How far outside the window a card still counts as on screen. Named once
+// because two things ask it — the observer below, which hears a card come into
+// view, and `requestVisibleCovers`, which asks for the ones already in it when
+// a screen is arrived at. Written in two places, the two would answer
+// differently about the same card.
+const COVER_MARGIN = 200;
+
 const coverObserver = new IntersectionObserver(
   (entries) => {
     for (const entry of entries) {
@@ -851,7 +858,7 @@ const coverObserver = new IntersectionObserver(
       requestCover(Number(entry.target.dataset.unitId));
     }
   },
-  { rootMargin: "200px" },
+  { rootMargin: `${COVER_MARGIN}px` },
 );
 
 async function requestCover(unitId) {
@@ -10757,11 +10764,32 @@ function renderLibraryChrome() {
  *
  * The observer stays, and is what covers scrolling. This covers becoming
  * visible at all, which it does not.
+ *
+ * **On screen is a position, and having a box was read as one.**
+ * `getClientRects()` is empty only for an element nothing lays out, so every
+ * card below the fold passed it and this asked the server for the whole
+ * shelf — against the rule stated where the observer is built, that only a
+ * card actually on screen asks for its picture. The cost is not the asking:
+ * a sleeve is answered by reading the album back off the disk and writing
+ * down what it holds, so one arrival at the Library wrote once per album.
+ * Measured on a real shelf of a few thousand: 2,386 albums asked for, in a
+ * window drawing twelve, and the writes behind them met the pass that sights
+ * the shelf at start-up until the database refused both by the thousand.
+ *
+ * Every drag over the window arrives at the Library, which is how a gesture
+ * that adds one folder came to ask for every album in the library.
  */
 function requestVisibleCovers() {
+  const bottom = (window.innerHeight || document.documentElement.clientHeight) + COVER_MARGIN;
+  const right = (window.innerWidth || document.documentElement.clientWidth) + COVER_MARGIN;
   for (const node of document.querySelectorAll("[data-unit-id]")) {
     if (!node.querySelector(".card-cover-placeholder")) continue;
-    if (!node.getClientRects().length) continue;
+    const box = node.getBoundingClientRect();
+    // A box of no size is an element nothing lays out, which is what the
+    // rect count used to answer and the only part of it that was a question.
+    if (!box.width && !box.height) continue;
+    if (box.bottom < -COVER_MARGIN || box.top > bottom) continue;
+    if (box.right < -COVER_MARGIN || box.left > right) continue;
     requestCover(Number(node.dataset.unitId));
   }
 }
@@ -11090,39 +11118,97 @@ applyStrings();
 // The counter exists because dragenter and dragleave both fire when the
 // pointer crosses onto a child element, so tracking a boolean makes the
 // highlight flicker across every row it passes over.
+//
+// **And a counter is all it was, which makes it a latch.** Every `dragenter`
+// is owed a `dragleave`, and one that never arrives — a row taken off the
+// shelf by a redraw while the pointer is over it, a drag the platform ends
+// without telling the page — leaves the count above zero for the life of the
+// window. Two things follow from that one residue, and both were reported
+// together: the veil stays up over a window nothing is being dragged over,
+// and `=== 1` below is never true again, so no later drag raises it at all.
+// Run over these very listeners, one lost `dragleave` and every drag after it
+// draws nothing.
+//
+// So the count is not what holds the veil up; it is only what takes it down
+// promptly. A drag in progress keeps saying so — the platform iterates over
+// the window under the pointer and the page hears it — and a window that has
+// heard nothing for `DRAG_SILENCE` has nothing over it, whatever the count
+// says. Written as the complement on purpose: the ways a `dragleave` can go
+// missing are not a list anybody can finish, and the next one would latch the
+// window again.
 let dragDepth = 0;
+let dragHeardAt = 0;
+let dragSilenceTimer = 0;
+
+// Long enough to be silence rather than a pause between two of the platform's
+// own beats, short enough that a window left under the veil is a stumble and
+// not a dead window. A drop does not wait for it: dropping is answered by the
+// `drop` listener below whether the veil is drawn or not.
+const DRAG_SILENCE = 2000;
 
 function showDropTarget(showing) {
   document.body.classList.toggle("is-dropping", showing);
 }
 
+/** Note that a drag is still happening, whichever event said so. */
+function dragHeard() {
+  dragHeardAt = Date.now();
+}
+
+/** Put the window back as it is with nothing being dragged over it.
+ *
+ * The one way out, so that the count and the veil cannot disagree: every path
+ * that ends a drag — the last `dragleave`, the drop, and the silence — comes
+ * through here.
+ */
+function endDrag() {
+  dragDepth = 0;
+  if (dragSilenceTimer) {
+    clearInterval(dragSilenceTimer);
+    dragSilenceTimer = 0;
+  }
+  showDropTarget(false);
+}
+
+/** Listen for the drag going quiet, for as long as the veil is up. */
+function watchForSilence() {
+  if (dragSilenceTimer) return;
+  dragSilenceTimer = setInterval(() => {
+    if (Date.now() - dragHeardAt >= DRAG_SILENCE) endDrag();
+  }, DRAG_SILENCE / 4);
+}
+
 document.addEventListener("dragenter", (event) => {
   if (!event.dataTransfer?.types?.includes("Files")) return;
   event.preventDefault();
+  dragHeard();
   dragDepth += 1;
   // Always the library, whichever screen is open: a dropped folder is an album
   // being added, and that is the one thing this gesture can mean.
   if (dragDepth === 1) {
     switchTab("library");
     showDropTarget(true);
+    watchForSilence();
   }
 });
 
 document.addEventListener("dragover", (event) => {
   // Without this the drop never happens at all — the default is to navigate.
-  if (event.dataTransfer?.types?.includes("Files")) event.preventDefault();
+  if (!event.dataTransfer?.types?.includes("Files")) return;
+  event.preventDefault();
+  dragHeard();
 });
 
 document.addEventListener("dragleave", () => {
+  dragHeard();
   dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) showDropTarget(false);
+  if (dragDepth === 0) endDrag();
 });
 
 document.addEventListener("drop", (event) => {
   if (!event.dataTransfer?.types?.includes("Files")) return;
   event.preventDefault();
-  dragDepth = 0;
-  showDropTarget(false);
+  endDrag();
   // The paths were recorded natively before this event was raised, so there
   // is nothing to send — only the asking, and the waiting to start. Every way
   // out of `adopt_dropped` announces itself with an `adopted` event, including

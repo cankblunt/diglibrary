@@ -2088,27 +2088,45 @@ class LibraryApi:
             tried.add(candidate)
             if _normalized(candidate) in taken or not candidate.is_dir():
                 continue
-            if self._is_this_album(candidate, stored):
-                return candidate
+            found = self._this_album_in(candidate, stored, taken)
+            if found is not None:
+                return found
         for candidate in self._folders_that_fit(stored, taken):
             if candidate in tried:
                 continue
             tried.add(candidate)
-            if self._is_this_album(candidate, stored):
-                return candidate
+            found = self._this_album_in(candidate, stored, taken)
+            if found is not None:
+                return found
         return None
 
-    def _is_this_album(self, candidate: Path, stored: StoredUnit) -> bool:
-        """Read one folder and say whether the album in it is this one."""
-        unit = next(
-            (
-                scanned
-                for scanned in self._pipeline.scanner.scan(candidate)
-                if scanned.folder_path == candidate
-            ),
-            None,
-        )
-        return unit is not None and unit.unit_signature == stored.unit_signature
+    def _this_album_in(self, candidate: Path, stored: StoredUnit, taken: set[str]) -> Path | None:
+        """Read one folder and return where this album is in it, or nothing.
+
+        **At the candidate, or below it**, because the candidate is offered by
+        two doors and only one of them points at an album's own folder. The
+        name door does. The weight door offers a folder that merely *holds* the
+        album just as readily: a folder with no audio of its own is weighed by
+        its children, which is the only way a two-disc album weighs anything at
+        all, and the weight is recorded against the parent. For a folder that
+        simply contains one album, that parent is one level too high — so an
+        album filed into a new subfolder of a place this app knows was found by
+        its weight and refused on the next line, every time, for as long as it
+        stayed there.
+
+        Nothing more is read for this: the scan already walks the whole tree
+        under the candidate. The audio still decides, and a folder some other
+        row is recorded under is still never an answer — asked here rather than
+        only of the candidate, because the folder returned may not be the one
+        the caller checked.
+        """
+        for scanned in self._pipeline.scanner.scan(candidate):
+            if scanned.unit_signature != stored.unit_signature:
+                continue
+            if _normalized(scanned.folder_path) in taken:
+                continue
+            return scanned.folder_path
+        return None
 
     def _taken_by_another(self, stored: StoredUnit) -> set[str]:
         """The folders some other row is recorded under, in one spelling each."""
@@ -2212,21 +2230,19 @@ class LibraryApi:
         # the read.
         return self._remember_if_absent(unit_id, state)
 
-    def _sight_unit(self, stored: StoredUnit) -> tuple[AlbumUnit, int] | None:
-        """Find one recorded album on the disk and write down what it holds now.
+    def _unit_on_disk(self, stored: StoredUnit) -> AlbumUnit | None:
+        """Read one recorded album off the disk as it is now, writing nothing down.
 
-        The half of a restore that is about the *disk*, split from the half
-        that rebuilds a decision, because a shelf drawn from columns needs only
-        this one. Every write the restore has always done happens here — the
-        folder is followed, the unit and its files are recorded, and what the
-        audio already measured is read back — so an album sighted and not read
-        back is still an album this application has looked at today.
+        The half of a sighting that only *looks*, split out because a gesture
+        can want what an album holds without wanting to record that it was
+        seen. Recording is a write, and a write asked once per card turns a
+        screen into a writer: a read path that writes competes with whatever
+        pass is running behind it, and the database refuses one of the two.
 
-        Keeping that split matters beyond speed: the repair that keeps a
-        renamed album findable is this write. Every launch rewrites the weights
-        of every album still sitting where its row says, which is what closes
-        the window between an apply and the search that compares those weights.
-        Rebuilding the decision is what costs; the sighting is what repairs.
+        The one write that survives this split is the relocation behind
+        `_followed_folder`, and it belongs to following rather than to
+        sighting: an album still sitting where its row says never reaches it,
+        and an album that moved is repaired once, by whichever gesture noticed.
 
         Returns nothing when the folder cannot be found or holds nothing
         readable, and says which of the two it was.
@@ -2252,7 +2268,30 @@ class LibraryApi:
                 extra={"operation": "api.library.restore", "folder": str(stored.folder_path)},
             )
             return None
-        unit = units[0]
+        return units[0]
+
+    def _sight_unit(self, stored: StoredUnit) -> tuple[AlbumUnit, int] | None:
+        """Find one recorded album on the disk and write down what it holds now.
+
+        The half of a restore that is about the *disk*, split from the half
+        that rebuilds a decision, because a shelf drawn from columns needs only
+        this one. Every write the restore has always done happens here — the
+        folder is followed, the unit and its files are recorded, and what the
+        audio already measured is read back — so an album sighted and not read
+        back is still an album this application has looked at today.
+
+        Keeping that split matters beyond speed: the repair that keeps a
+        renamed album findable is this write. Every launch rewrites the weights
+        of every album still sitting where its row says, which is what closes
+        the window between an apply and the search that compares those weights.
+        Rebuilding the decision is what costs; the sighting is what repairs.
+
+        Returns nothing when the folder cannot be found or holds nothing
+        readable, and says which of the two it was.
+        """
+        unit = self._unit_on_disk(stored)
+        if unit is None:
+            return None
         unit_id = self._store.record_unit(unit)
         # What this album's audio already measured, before anything is planned
         # for it. A restore plans, and the map the names are built from is
@@ -3868,7 +3907,15 @@ class LibraryApi:
         wanted = [int(unit_id) for unit_id in unit_ids or []]
         if not wanted:
             return {"ok": False, "error": "Nothing is marked to measure."}
-        known = {state.unit_id for state in self._album_snapshot()}
+        # **On the shelf, which is a row or a card and not only a card.** An
+        # album the shelf leaves as a row is on it by every other gesture's
+        # reckoning, and asked for its key it was told it was not there —
+        # a screen naming a cause nobody measured. The albums this gesture is
+        # pressed for are usually organized, which is exactly the set left as
+        # rows.
+        with self._albums_lock:
+            known = {unit_id for unit_id in self._shelf}
+        known.update(state.unit_id for state in self._album_snapshot())
         found = [unit_id for unit_id in wanted if unit_id in known]
         if not found:
             return {"ok": False, "error": "Those albums are not on the shelf."}
@@ -3905,8 +3952,16 @@ class LibraryApi:
         self._emit("harmonics", {"albums": len(unit_ids), "measured": total})
 
     def _measure_one_album(self, analyzer: HarmonicAnalyzer, unit_id: int) -> int:
-        """Measure one album and store what it found, returning how many tracks."""
-        state = next((entry for entry in self._album_snapshot() if entry.unit_id == unit_id), None)
+        """Measure one album and store what it found, returning how many tracks.
+
+        Read back first, because this runs for whatever the gesture accepted
+        and the shelf hands it rows. Walking the map alone returned nothing for
+        one, and nothing here is distinguishable from an album whose audio
+        could not be named: the run would report `measured: 0` over files it
+        never opened. `_bring_in` is the door that exists for this, and it
+        answers at once for an album already in the map.
+        """
+        state = self._bring_in(unit_id)
         if state is None:
             return 0
         measured: list[StoredHarmonics] = []
@@ -7294,14 +7349,46 @@ class LibraryApi:
 
         Only while the plan is still to be written: once it has run, its staged
         picture is what *was* written, and a cover chosen since has replaced it.
+
+        **A picture is a read, and this one used to write.** An album the shelf
+        leaves as a row is read back by `_bring_in`, which sights it — a write
+        — and rebuilds the decision behind it, about 40 ms of matching that no
+        picture asks for. Drawing a shelf therefore wrote once per card, and on
+        a real library those writes met the pass that sights the shelf at
+        start-up: measured there, thousands of covers and the sightings behind
+        them were refused by the database, each one leaving a card blank and
+        asking again at the next arrival. So an album that is not in memory is
+        read off the disk here and left a row, which is what the shelf drawn
+        from columns decided it was.
+
+        The staged picture does not come into that: the shelf leaves a row only
+        for an organized album, whose plan has been written by definition, and
+        the sentence above says a written plan's staged picture is not what the
+        card shows. An album in memory is answered exactly as before — through
+        `_bring_in`, staged picture and all, because an album held in memory
+        whose folder has been moved in the file manager is followed there and
+        read again, and answering it from the map alone would read its picture
+        out of a path that is no longer a file and blank the card.
         """
-        state = self._bring_in(unit_id)
-        if state is None:
+        if unit_id in self._albums:
+            state = self._bring_in(unit_id)
+            if state is None:
+                return None
+            staged = None if state.written else self._staged_cover(state.outcome.plan)
+            if staged is not None:
+                return _data_uri(staged)
+            return self._embedded_cover(state.unit, state.unit_id)
+        with self._albums_lock:
+            row = self._shelf.get(unit_id)
+        if row is None:
             return None
-        staged = None if state.written else self._staged_cover(state.outcome.plan)
-        if staged is not None:
-            return _data_uri(staged)
-        return self._embedded_cover(state.unit, state.unit_id)
+        stored = self._store.unit_by_id(unit_id)
+        if stored is None:
+            return None
+        unit = self._unit_on_disk(stored)
+        if unit is None:
+            return None
+        return self._embedded_cover(unit, unit_id)
 
     # --- settings ----------------------------------------------------------
 
@@ -7427,7 +7514,50 @@ class LibraryApi:
             score = sum(1 for value in values.values() if str(value).strip())
             if score >= best_score:
                 best, best_score = state, score
-        return best
+        return best if best is not None else self._sample_from_the_shelf()
+
+    def _sample_from_the_shelf(self) -> _AlbumState | None:
+        """The best example the shelf can give, when no album has been read back.
+
+        The albums in memory are the ones this session has opened, and a window
+        that has just opened has none — the shelf is drawn from the database
+        now, so every album on it is a row until something asks for one. So the
+        panel that previews a name had no example to show at the one moment it
+        is most likely to be opened, and said that none was available.
+
+        **Ranked from the columns, and only the winner is read.** A row already
+        carries the title, the credit and the year, which are the pieces an
+        album either fills or does not; the format is filled by anything with
+        audio in it. Scoring the shelf the way the albums in memory are scored
+        would read every album back, which is the cost the shelf exists to
+        avoid. A row with none of the three has no release on record at all —
+        the title comes from the release itself — and the ranking is descending,
+        so the walk stops at the first of those.
+
+        A handful of attempts and no more: the ranking says a release is on
+        record, not that this album can be read off the disk today, and a shelf
+        whose first rows have all been moved away must not turn opening a panel
+        into a walk over thousands of folders.
+        """
+        attempts = 5
+
+        def filled(row: Mapping[str, object]) -> int:
+            return sum(1 for key in ("title", "artist", "year") if str(row.get(key) or "").strip())
+
+        with self._albums_lock:
+            rows = list(self._shelf.values())
+        # Nearest the top of the shelf breaks a tie, as it does above: the
+        # window draws the map reversed, so the newest row is the one in sight.
+        ranked = sorted(rows, key=lambda row: (filled(row), int(row["unit_id"])), reverse=True)
+        for row in ranked[:attempts]:
+            if not filled(row):
+                break
+            state = self._bring_in(int(row["unit_id"]))
+            outcome = getattr(state, "outcome", None)
+            candidate = getattr(outcome, "candidate", None)
+            if candidate is not None and getattr(candidate, "release", None) is not None:
+                return state
+        return None
 
     def _sample_values(
         self, policy: NamingPolicy, release: object, which: str, state: object
@@ -8492,12 +8622,29 @@ class LibraryApi:
         Read again on every call, because a tag the user has just created in the
         Finder must be offered the next time a dialog opens. The Finder's
         favourites come first in its own order, and the rest alphabetically.
+
+        **Every album this application knows, which is two places and not one.**
+        Spotlight is the first source and it is not a dependable one: measured
+        on a real machine, the first `mdfind` after a boot ran past the ten
+        seconds it is given and returned nothing, while every call after it
+        answered in six hundredths of a second. The album folders are what
+        makes the list true during that window — and they were taken from the
+        albums held in memory, which is a set that used to be filled as a side
+        effect of drawing a shelf and is now, correctly, almost empty when the
+        window opens. So the first dialog of a session offered no tags at all.
+        An album is on the shelf as a row *or* in memory as a card — a card is
+        taken off the shelf when it is read in — so the folders are both, and
+        reading the tags of every one of them costs six hundredths of a second
+        over a shelf of a few thousand.
         """
-        folders = [
+        with self._albums_lock:
+            rows = [Path(str(row["folder_path"])) for row in self._shelf.values()]
+        folders = [folder for folder in rows if folder.is_dir()]
+        folders.extend(
             state.unit.folder_path
-            for state in self._albums.values()
+            for state in self._album_snapshot()
             if not state.unit.is_loose_track
-        ]
+        )
         favourites, others = finder_tag_catalogue(folders)
         self._finder_tags_known = {tag.name: tag for tag in (*favourites, *others)}
         return {

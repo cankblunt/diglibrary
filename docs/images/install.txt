@@ -17,7 +17,7 @@ upgrading shared libraries...
 WARNING: Skipping setuptools as it is not installed.
 installing diglibrary...
 done! ✨ 🌟 ✨
-  installed package diglibrary 1.13.1, installed using Python 3.14.6
+  installed package diglibrary 1.13.2, installed using Python 3.14.11
   These apps are now available
     - diglibrary
 ~ % diglibrary

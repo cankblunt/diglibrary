@@ -4281,6 +4281,109 @@ def test_an_organized_album_is_not_taken_for_a_folder_that_left(tmp_path: Path) 
     assert len(api.state()["albums"]) == 1
 
 
+def test_the_name_preview_has_an_example_when_the_shelf_is_all_rows(tmp_path: Path) -> None:
+    """The panel that previews a name is opened against an album, and a row is one.
+
+    A window that has just opened holds no album: the shelf is drawn from the
+    database and every row on it stays a row until something asks for one. So
+    the panel said no example was available at the one moment it is most likely
+    to be opened. Both ends are asserted — the example itself, and a name
+    rendered from it, which is what the panel is for.
+    """
+    library = _library(tmp_path)
+    release = _release("r1", (400, 900))
+    api = _api(tmp_path, FakeSource(summaries=(release,), details={"r1": release}))
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+
+    reopened = _reopen(api)
+    assert not reopened._albums, "no album has been read back, which is the case"
+
+    sample = reopened.naming_composer()["sample"]
+    preview = reopened.naming_preview("%albumartist% - %album% ({%year%})", "%title%")
+
+    assert sample["available"] is True, sample
+    assert sample["tracks"] == 2
+    assert preview["ok"], preview
+    assert preview["folder"], "and the arrangement renders a name from it"
+
+
+def test_an_album_the_shelf_left_as_a_row_can_be_measured_again(tmp_path: Path) -> None:
+    """A row is on the shelf, and the gesture that reads its audio must find it there.
+
+    The albums this gesture is pressed for are usually organized, which is
+    exactly the set the shelf leaves as rows — and asked for one, it answered
+    that the album was not on the shelf, which is a cause nobody measured.
+    Both halves are asserted: the gate accepts the row, and the run that
+    follows reads it back, because walking the map alone would report nothing
+    measured over files it never opened.
+    """
+    library = _library(tmp_path)
+    release = _release("r1", (400, 900))
+    api = _api(tmp_path, FakeSource(summaries=(release,), details={"r1": release}))
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+    unit_id = int(api.state()["albums"][0]["unit_id"])
+
+    reopened = _reopen(api)
+    assert unit_id not in reopened._albums, "the album is a row, which is the case that was refused"
+    assert unit_id in reopened._shelf
+
+    asked: list[Path] = []
+
+    class _Analyzer:
+        """Reads nothing; it only says which files the run reached."""
+
+        def analyze(self, path, audio_key, content_signature):  # type: ignore[no-untyped-def]
+            asked.append(path)
+            return None
+
+    reopened._harmonic_analyzer = _Analyzer()  # type: ignore[assignment]
+
+    answer = reopened.measure_harmonics([unit_id])
+    job = reopened._harmonics_job
+    if job is not None:
+        job.join(timeout=10)
+
+    assert answer == {"ok": True, "albums": 1}, answer
+    assert unit_id in reopened._albums, "the run reads the row back, or it opens no file at all"
+    assert asked, f"and reaches the album's files; it reached {asked}"
+
+
+def test_an_album_filed_into_a_new_subfolder_is_followed_there(tmp_path: Path) -> None:
+    """A folder that merely holds the album is one level above the album.
+
+    The weight door offers a folder with no audio of its own, weighed by its
+    children, because that is the only way a two-disc album weighs anything at
+    all. A folder that simply contains one album is offered the same way, and
+    the album was then looked for *at* that folder and not in it — so it was
+    found by its weight and refused on the next line, for as long as it stayed
+    there. Measured on a real library: one album, unfound at five launches in a
+    row.
+
+    Nothing about the folder names it: the subfolder is new, so the name door
+    cannot reach it, and that is the case this is about.
+    """
+    library = _library(tmp_path)
+    folder = next(path for path in library.iterdir() if path.is_dir())
+    api = _api(tmp_path, FakeSource())
+    _scan_and_wait(api, library)
+    stored = api._store.library_units()[0]
+    filed = library / "filed away"
+    filed.mkdir()
+    shutil.move(str(folder), str(filed / folder.name))
+    # The listing is held for a short while, and the move happened inside it.
+    api._folder_sizes = None
+
+    answer = api.library_present()
+
+    assert answer["ok"], answer
+    assert answer["missing"] == [], "the album is on the disk, so nothing is missing"
+    assert (
+        api._store.unit_by_id(stored.unit_id).folder_path == filed / folder.name
+    ), "the row follows the album to where it was filed"
+
+
 def test_one_folder_recorded_twice_does_not_end_the_whole_sweep(tmp_path: Path) -> None:
     """One row that raises must not end the walk over every album.
 
@@ -11908,6 +12011,61 @@ def test_one_dashboard_read_does_not_open_a_connection_per_album(tmp_path: Path)
         "a dashboard read must open the same connections whatever the shelf "
         f"holds; it opened {one} for one album and {several} for four"
     )
+
+
+def test_a_cover_asked_of_a_row_writes_nothing_and_leaves_it_a_row(
+    tmp_path: Path, jpeg: Callable[[int, int], bytes]
+) -> None:
+    """Drawing a shelf must not put a write behind every card.
+
+    A picture is a read, and this one was answered by reading the album back —
+    which sights it, and a sighting writes. So one arrival at the Library wrote
+    once per card, and on a real library those writes met the pass that sights
+    the shelf at start-up: thousands of covers and the sightings behind them
+    were refused by the database, each refusal leaving a card blank and asking
+    again at the next arrival.
+
+    Counted rather than timed, over the connections a cover opens for writing,
+    and the picture is asserted beside the count: a cover that answers nothing
+    writes nothing either, and would pass a count on its own.
+    """
+    library = _library(tmp_path)
+    release = _release("r1", (400, 900))
+    api = _api(tmp_path, FakeSource(summaries=(release,), details={"r1": release}))
+    _scan_and_wait(api, library)
+    api.apply_automatic()
+    unit_id = int(api.state()["albums"][0]["unit_id"])
+    landed = next(path for path in library.iterdir() if path.is_dir())
+    sleeve = jpeg(640, 640)
+    (landed / "front.jpg").write_bytes(sleeve)
+
+    reopened = _reopen(api)
+    assert unit_id not in reopened._albums, "an organized album comes back as a row"
+
+    writes = 0
+    original = reopened._store._database.connect
+
+    @contextlib.contextmanager
+    def counting(write: bool = False):  # type: ignore[no-untyped-def]
+        nonlocal writes
+        if write:
+            writes += 1
+        with original(write=write) as connection:  # type: ignore[arg-type]
+            yield connection
+
+    reopened._store._database.connect = counting  # type: ignore[assignment]
+    try:
+        shown = reopened.cover(unit_id)
+    finally:
+        reopened._store._database.connect = original  # type: ignore[assignment]
+
+    assert (
+        _drawn(tmp_path, shown) == hashlib.sha256(sleeve).hexdigest()
+    ), "the card must still be drawn with the album's own picture"
+    assert writes == 0, f"a cover opened {writes} connections for writing"
+    assert (
+        unit_id not in reopened._albums
+    ), "and the album is still a row: a picture is not a reason to read it back"
 
 
 def test_an_organized_album_comes_back_as_a_row_and_its_gestures_still_work(

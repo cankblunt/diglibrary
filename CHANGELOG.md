@@ -4,6 +4,17 @@ What changed, grouped by what it means for your files and your screen rather
 than by where the code moved. It begins with the changes that make up 1.7.0;
 earlier versions are not described here.
 
+## 1.13.3
+
+### Fixed
+
+- Dropping album folders onto the window works as it did. The translucent target that reads *Drop album folders here to add them* stopped appearing, and once it was up it could stay there with nothing on screen to take it away — the window went on looking as though it were waiting for a drop that had already happened. It was raised and lowered by counting the moments a drag enters and leaves the window, and those come in pairs only when the platform sends both; one unmatched arrival left the count above zero for the rest of that window's life, so the target stayed up and no later drag could raise it again. A drag that has gone quiet now lowers it, and dropping clears the count outright.
+- The window asks for the sleeves of the cards you can actually see. It asked for every card on the shelf instead, and a sleeve that was not already in the window was answered by reading that whole album back off the disk and writing what it found — so arriving at the Library sent thousands of reads and writes at the database at once, which is what made the window feel slow for a minute afterwards, made a drop take seconds to be noticed, and filled the log with albums that could not be read because the database was busy with the others. A sleeve is now answered without writing anything, and on a library of a few thousand albums the shelf asks for a handful of them rather than all of them.
+- The list of Finder tags offered when you plan an album names every album this application knows about, so the tags you have used are there the moment the window opens. It read only the albums this session had already opened, and since an album you organized earlier is no longer read back at start-up, the list could come up with few of your tags in it or none at all, and then fill in later as you opened albums.
+- An album you filed into a new folder inside a place this application knows is followed there. It is looked for by what its audio weighs, and a folder that holds nothing but one album is weighed through the album inside it — so the album was found and then refused, because it was being looked for exactly at the folder that had been weighed rather than anywhere inside it. The album's own audio still decides which folder is its, and a folder another album is recorded under is still never the answer.
+- Measuring key and tempo again works on an album that is organized. The gesture answered that those albums were not on the shelf, for albums that were on it: it looked for them among the albums opened in this session, which an organized album is not until something asks for it.
+- The example the name composer previews against is there as soon as you open Settings. It was chosen from the albums opened in this session, so a window that had just come up had none to choose from and the panel said no example was available — the arrangement could still be composed, but nothing showed what it would name.
+
 ## 1.13.2
 
 ### Fixed
