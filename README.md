@@ -14,7 +14,7 @@ Nothing is written until you say so, and everything written can be reverted.
 It also measures the audio, so it can tell you whether a `.flac` is really
 lossless, which is the one thing the file itself will never admit.
 
-**Organise first, import afterwards** — or simply keep the collection in order
+**Organize first, import afterwards** — or simply keep the collection in order
 and up to date as it grows. DigLibrary never opens your Rekordbox or Serato
 library; it works on the files, which is what those applications read.
 
