@@ -79,9 +79,9 @@ REVIEWED_BINARIES: dict[str, str] = {
     "docs/brand/diglibrary-icon-1024.png": "ed33c283184fe5a8c70b6c1aab191122c0524bd53fdaad9e324bdc63d2ebe8ec",  # noqa: E501
     "docs/brand/diglibrary-lockup.png": "0d40f89cb9c49f9a12bf424183e1d3c200251c1d4ba4544745bb18554153d947",  # noqa: E501
     "docs/brand/diglibrary-stacked-1024.png": "96f693ecfe88812c624f1f31b23eba3d6b75ccdfa0605e9c3141748b84c0354b",  # noqa: E501
-    "docs/images/install.gif": "3b3e792336ab6ef90a9550aab5c202842d7b92bb5d28edf59833fde5fa70e36c",
-    "docs/images/screen-library.png": "2aa0552c0bb1f405689242f3ac3b1f120f0d93b400bedb9f91f9fcb7e3fae72a",  # noqa: E501
-    "docs/images/screen-mixing.png": "d390986b9148eef81e61e6033300283f29cc92195513356e0c7d96c999490819",  # noqa: E501
+    "docs/images/install.gif": "9c91ca9f56a98978b4792104b745d18fea8bd4c02cf6f359402d509342e39c08",
+    "docs/images/screen-library.png": "411536f637c5a1f3b018f563f72f6c287d2cc1efe56f0abae90e9a7f7f244bc2",  # noqa: E501
+    "docs/images/screen-mixing.png": "fe13701533bc4efbdac0299e3aa660ac446b40518da4e13ce805bd44a5a0666d",  # noqa: E501
     "src/diglibrary/desktop/DigLibrary.icns": "ff6053bf880589a9242de81fada1877e697b1fcede34d8170891ba802513394e",  # noqa: E501
     "tests/fixtures/audio/tone-long.flac": "e7c786cf02864778f612031b7db200d6a05eede70c866576891373998de0c319",  # noqa: E501
     "tests/fixtures/audio/tone.aiff": "5f27e31a07c3c16564ade68039e487032e6bef9783d2320ded9fe445e95cb6cf",  # noqa: E501

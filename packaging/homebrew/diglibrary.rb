@@ -30,8 +30,8 @@ class Diglibrary < Formula
 
   desc "Identify albums, detect transcoded FLAC, and rename and tag reversibly"
   homepage "https://cankblunt.github.io/diglibrary/"
-  url "https://files.pythonhosted.org/packages/90/83/248c27979f1623216803c71d18ca704d8f44d9bb3a15a5ba45076f275fe9/diglibrary-1.13.3.tar.gz"
-  sha256 "736a2bee8c280d70107067839fd29fb7abbc35de469c82a5efef351765ec2b6c"
+  url "https://files.pythonhosted.org/packages/9b/b7/3a7ebd9bbe932568404adc171321fff4e99232ad428d867aa5fccdddd9d4/diglibrary-1.14.0.tar.gz"
+  sha256 "823e92a0d4cdf92dae3acbc890b873ac838540f24ac150db10a06531b7c5b78d"
   license "MIT"
 
   # macOS only, and the application says so itself on any other system. Declared
