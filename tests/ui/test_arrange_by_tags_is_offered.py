@@ -68,5 +68,6 @@ def test_nothing_is_offered_once_the_files_are_written() -> None:
     assert _offered(written) == [False, False, False]
 
 
-def test_an_album_no_catalogue_named_is_not_offered_it() -> None:
-    assert _offered([_album("unidentified")]) == [False]
+def test_an_album_no_catalogue_named_is_offered_it() -> None:
+    """The album with no other way to a plan is not the one it is withheld from."""
+    assert _offered([_album("unidentified")]) == [True]

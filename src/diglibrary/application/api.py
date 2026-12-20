@@ -471,6 +471,11 @@ class _AlbumState:
     # is on screen because its folder was opened and is waiting to be marked and
     # scanned.
     looked_at: bool = True
+    # What a search that found nothing said about this album, when the plan on
+    # screen is the arrangement standing in for it. Kept on the album and not
+    # on the outcome, because typing a name rebuilds the outcome and the search
+    # still found nothing. Read only through `_unanswered`.
+    unanswered: str = ""
     cover_plan: ChangePlan | None = None
     # **Whether the picture was pointed at by the user** or worked out from the
     # album's own files. Two gestures write the same field, and only the first
@@ -1859,7 +1864,7 @@ class LibraryApi:
                         # copy in memory would leave the row stale until
                         # `library_present` happened to run — and every table
                         # keyed by that path with it.
-                        self._store.relocate_unit(str(stored.folder_path), str(moved))
+                        self._record_the_move(stored.folder_path, moved)
                         stored = replace(stored, folder_path=moved)
                 if not stored.folder_path.is_dir():
                     # **Kept, and said.** Filing an album elsewhere is a normal
@@ -1953,11 +1958,46 @@ class LibraryApi:
             for unit in self._pipeline.scanner.scan(moved)
         ):
             return None
-        self._store.relocate_unit(str(stored.folder_path), str(moved))
+        self._record_the_move(stored.folder_path, moved)
         self._logger.info(
             "An album was followed to where it now lives.",
             extra={"operation": "api.followed", "album": stored.unit_id, "now": str(moved)},
         )
+        return moved
+
+    def _record_the_move(self, was: str | Path, now: str | Path) -> int:
+        """Write down where an album lives now — in the database, and on the shelf.
+
+        **The one door for a folder that changed**, because where an album lives
+        is kept in two places: the row the database holds, and the light row
+        this session draws the card from. Only the first of them was ever
+        written. The shelf is filled before the restore thread starts, so a
+        launch that follows an album left that copy naming a folder which no
+        longer exists — and `_shelf_summary` asks the disk about the path on the
+        row, so the card wore `not where it was` over an album the same launch
+        had just found. Nothing took it off: the presence check reads the
+        *database*, finds the folder answering, and so reports neither a loss
+        nor a follow, leaving the window nothing to redraw.
+
+        Written as the door every path change goes through rather than as a
+        repair of the launch, for the reason `relocate_unit` carries every table
+        that names a folder: a route added later must not be able to forget it.
+        Eight routes move an album and one of them corrected this copy.
+
+        The row is found by the path being moved away from, which is what the
+        stale copy names, and only once the database has agreed to the move: a
+        move the database refused is a card that is right where it is. An album
+        already read back into memory has no row here and needs none, because
+        its card is drawn from the album itself.
+        """
+        moved = self._store.relocate_unit(str(was), str(now))
+        if not moved:
+            return moved
+        before = _normalized(Path(was))
+        with self._albums_lock:
+            for row in self._shelf.values():
+                if _normalized(Path(str(row["folder_path"]))) == before:
+                    row["folder_path"] = str(now)
         return moved
 
     def _where_it_is_now(self, state: _AlbumState) -> Path | None:
@@ -2007,7 +2047,7 @@ class LibraryApi:
         if not found:
             return None
         state.unit = found[0]
-        self._store.relocate_unit(str(folder), str(moved))
+        self._record_the_move(folder, moved)
         self._logger.info(
             "An album was followed to where it now lives before being planned again.",
             extra={"operation": "api.replan.followed", "album": state.unit_id},
@@ -2341,6 +2381,10 @@ class LibraryApi:
                 decision=Decision.REVIEW,
                 reason="Held for review; this album was not automatic when it was last decided.",
             )
+        # What a search that returned nothing said, read off the album's row.
+        # It is a look-up on record like any other, so the album does not come
+        # back as one nobody scanned.
+        searched = self._store.unanswered_for(unit_id) if _is_arrangement(outcome) else ""
         state = _AlbumState(
             unit=unit,
             unit_id=unit_id,
@@ -2351,7 +2395,8 @@ class LibraryApi:
             # arranged from its own tags, and that is not a look-up. An
             # organized one keeps the word whatever its cache still holds:
             # something answered for it once, and it is the row saying so.
-            looked_at=organized or _a_catalogue_answered(outcome),
+            looked_at=organized or _a_catalogue_answered(outcome) or bool(searched),
+            unanswered=searched,
             # `reject` writes on the album's own row that its identification
             # was refused. Unless that is read back here the refusal lasts only
             # as long as the window stays open: the album returns as an
@@ -2916,6 +2961,10 @@ class LibraryApi:
             # has had no catalogue asked about it, whether or not its own tags
             # had enough to propose a name. Left at the default, the album would
             # claim a look-up that never happened.
+            #
+            # Unless a search on record returned nothing for it: that album was
+            # looked up, and dropping its folder again does not undo that.
+            searched = "" if outcome is None else self._store.unanswered_for(unit_id)
             state = (
                 _AlbumState(
                     unit=unit,
@@ -2924,7 +2973,13 @@ class LibraryApi:
                     looked_at=False,
                 )
                 if outcome is None
-                else _AlbumState(unit=unit, unit_id=unit_id, outcome=outcome, looked_at=False)
+                else _AlbumState(
+                    unit=unit,
+                    unit_id=unit_id,
+                    outcome=outcome,
+                    looked_at=bool(searched),
+                    unanswered=searched,
+                )
             )
             claimed.add(_planned_folder_name(unit, state.outcome.plan))
             self._remember_unless_identifying(unit_id, state)
@@ -2956,18 +3011,24 @@ class LibraryApi:
     ) -> IdentificationOutcome | None:
         """Propose this album from its own tags, or answer ``None``.
 
-        ``None`` for the three albums that must not be proposed at: one that was
-        already on the shelf before this mode existed, one whose files do not
-        say enough, and one a scan has already answered — the user's
-        corrections and the pressing a catalogue settled are worth more than a
-        re-reading of the tags.
+        ``None`` for the two albums that must not be proposed at: one that was
+        already on the shelf before this mode existed, and one a scan has
+        already answered — the user's corrections and the pressing a catalogue
+        settled are worth more than a re-reading of the tags. Tags that say
+        less than a whole name are not a third: the album is arranged as far as
+        they go.
 
         Failure here is never allowed to cost the album its card. This runs
         while a folder is being read, and an unreadable tag on one file must
         not be the difference between a card on screen and a folder that
         vanishes silently.
         """
-        if unit_id <= self._tags_after:
+        # What a search for this album said when it returned nothing, on
+        # record from an earlier session. Such an album was asked about by
+        # name, so the watermark has nothing to protect it from, and its
+        # sentence must not claim that no source was asked.
+        searched = self._store.unanswered_for(unit_id)
+        if unit_id <= self._tags_after and not searched:
             return None
         if self._store.identification_for(unit_id) is not None:
             return None
@@ -2977,6 +3038,7 @@ class LibraryApi:
                 taken_names,
                 self._transcoded_for(unit),
                 self._rates,
+                asked=searched,
             )
         except Exception:
             self._logger.exception(
@@ -2984,6 +3046,68 @@ class LibraryApi:
                 extra={"operation": "api.tags.name", "folder": str(unit.folder_path)},
             )
             return None
+
+    def _or_its_own_tags(
+        self, state: "_AlbumState", taken_names: frozenset[str] = frozenset()
+    ) -> None:
+        """Give an album no catalogue answered for the plan its own files make.
+
+        **The one door for an answer that names no release.** A search that
+        finds nothing, a search that raises, and a release that cannot be
+        fetched all come back with no candidate, and an outcome with no
+        candidate has no plan: the album can be neither approved nor typed
+        over, and the plan it arrived with is gone. So every place that hands
+        an album such an outcome calls this, and the album is arranged from
+        what its files say — complete or not, since `name_from_tags` plans
+        whatever they do say.
+
+        Written as *no candidate*, never as a list of the gestures known to
+        produce one, so the gesture added later falls under it; the guard in
+        `tests/architecture` refuses a function that can produce such an
+        outcome and does not come through here.
+
+        What the search said is kept beside the plan: the card goes on saying
+        that nothing matched, which is true, while the plan says where its own
+        words came from. Neither guard of `_from_its_own_tags` applies — that
+        one keeps an *unasked* repainting off albums nobody pointed at, and
+        this album was asked about by name.
+
+        Called after the outcome is recorded, so the record says what the
+        catalogues answered. An arrangement is written down when it is applied.
+        """
+        was = state.outcome
+        if was.candidate is not None:
+            state.unanswered = ""
+            return
+        try:
+            arranged = self._pipeline.workflow.name_from_tags(
+                state.unit,
+                taken_names,
+                self._transcoded_for(state.unit),
+                self._rates,
+                asked=was.reason,
+            )
+        except Exception:
+            self._logger.exception(
+                "An album no source answered for could not be arranged from its own tags.",
+                extra={"operation": "api.tags.unanswered", "folder": str(state.unit.folder_path)},
+            )
+            return
+        if arranged is None:
+            return
+        # What was typed over this album's names is put back, as it is wherever
+        # an arrangement is made again: a search that found nothing is no
+        # reason for a corrected title to go back to what the tag says.
+        arranged = self._with_corrections(
+            state.unit_id, state.unit, arranged, taken_names, offline=True
+        )
+        state.outcome = replace(
+            arranged, sources_consulted=was.sources_consulted, acoustic=was.acoustic
+        )
+        state.unanswered = was.reason
+        # Written on the album's row, so the word its card wears is still there
+        # after a restart, like every other word a card wears.
+        self._store.set_unanswered(state.unit_id, was.reason)
 
     def scan_selected(self, unit_ids: list[int]) -> dict[str, object]:
         """Identify exactly the albums that are marked, and nothing else.
@@ -3121,7 +3245,7 @@ class LibraryApi:
             and row.state == "organized"
             and not self._store.holds_its_last_sighting(int(unit_id), was, found[0])
         )
-        if not self._store.relocate_unit(str(was), str(chosen)):
+        if not self._record_the_move(was, chosen):
             # **The database said no, so this says no.** The folder is another
             # row's, and the audio already said it is the same record — so this
             # card is a second copy of an album on the shelf. Answering `ok`
@@ -5165,6 +5289,10 @@ class LibraryApi:
                         frozenset(claimed),
                         self._transcoded_for(state.unit),
                         self._rates,
+                        # Applied with nobody reading it, so a whole name or
+                        # nothing: an album arranged as far as its tags go is
+                        # for the dialog, where what is absent can be seen.
+                        complete_only=True,
                     )
                 except Exception:
                     self._logger.exception(
@@ -5286,8 +5414,16 @@ class LibraryApi:
             )
             return {"ok": False, "error": f"That album could not be identified: {error}"}
         state.outcome = outcome
-        _organized_only_while_nothing_changes(state)
-        state.identification_id, state.plan_id = self._persist_outcome(state)
+        if outcome.candidate is None:
+            # Recorded as what the catalogues answered, then arranged, then
+            # asked whether there is anything to write: the last question is
+            # about the plan the album ends up with.
+            state.identification_id, state.plan_id = self._persist_outcome(state)
+            self._or_its_own_tags(state)
+            _organized_only_while_nothing_changes(state)
+        else:
+            _organized_only_while_nothing_changes(state)
+            state.identification_id, state.plan_id = self._persist_outcome(state)
         # This gesture, and only this one, opens an organized album's names for
         # typing. Set after `_persist_outcome`, which clears `written`: the two
         # facts are written in the order the window reads them.
@@ -6321,6 +6457,10 @@ class LibraryApi:
                 extra={"operation": "identification.adopt_link.failure"},
             )
             return {"ok": False, "error": f"That release could not be fetched: {error}"}
+        if outcome.candidate is None:
+            # A release that could not be fetched replaces nothing: the album
+            # keeps the plan it had, and the failure is said.
+            return {"ok": False, "error": outcome.reason}
         state.outcome = outcome
         state.rejected = False
         state.identification_id, state.plan_id = self._persist_outcome(
@@ -6719,6 +6859,10 @@ class LibraryApi:
                 state.outcome.verification, MetadataSourceId(source)
             ),
         )
+        if outcome.candidate is None:
+            # A release that could not be fetched replaces nothing: the album
+            # keeps the plan it had, and the failure is said.
+            return {"ok": False, "error": outcome.reason}
         state.outcome = outcome
         state.rejected = False
         state.held = False
@@ -6948,20 +7092,17 @@ class LibraryApi:
                     # the album kept its identification, its plan and its
                     # corrections, because none of those were ever about the
                     # path.
-                    self._store.relocate_unit(str(stored.folder_path), str(moved))
+                    # The light row the card is drawn from follows inside
+                    # `_record_the_move`, which is the one door every path
+                    # change goes through — correcting it here as well would be
+                    # the second copy of a rule this call once held alone.
+                    self._record_the_move(stored.folder_path, moved)
                     with self._albums_lock:
                         state = self._albums.get(stored.unit_id)
-                        row = self._shelf.get(stored.unit_id)
-                        if row is not None:
-                            # The card is drawn from this row, so an album
-                            # followed while it is still only a row must move
-                            # here too, or the shelf keeps naming a folder this
-                            # very call has just corrected.
-                            row["folder_path"] = str(moved)
-                    # And nothing beside it: `_shelf_summary` reads whether the
-                    # folder answers off this very path, every time the card is
-                    # drawn. A `folder_missing` written here would be a second
-                    # copy of a fact nobody reads from it.
+                    # And nothing beside the path: `_shelf_summary` reads
+                    # whether the folder answers off that very path, every time
+                    # the card is drawn. A `folder_missing` written here would
+                    # be a second copy of a fact nobody reads from it.
                     if state is not None:
                         # The whole album, not only its folder. The cover is
                         # read out of the *first track*, by path, so following
@@ -7792,8 +7933,11 @@ class LibraryApi:
                         reason=f"This album could not be identified: {error}",
                     )
                 state = _AlbumState(unit=unit, unit_id=unit_id, outcome=outcome)
-                claimed.add(_planned_folder_name(unit, outcome.plan or outcome.partial_plan))
                 state.identification_id, state.plan_id = self._persist_outcome(state)
+                self._or_its_own_tags(state, frozenset(claimed))
+                claimed.add(
+                    _planned_folder_name(unit, state.outcome.plan or state.outcome.partial_plan)
+                )
                 self._remember(unit_id, state)
                 if announce:
                     self._emit(
@@ -9226,7 +9370,7 @@ class LibraryApi:
             # And the album's own row, which is what the Library is restored
             # from. A stale path here would take the album off the shelf at
             # the next launch.
-            if self._store.relocate_unit(was, moved):
+            if self._record_the_move(was, moved):
                 self._logger.info(
                     "An album was renamed; its recorded folder followed it.",
                     extra={"operation": "api.apply.album_moved", "folder": moved},
@@ -9353,7 +9497,7 @@ class LibraryApi:
         moved = self._look_for_moved(stored)
         if moved is None:
             return was, was
-        self._store.relocate_unit(str(stored.folder_path), str(moved))
+        self._record_the_move(stored.folder_path, moved)
         return was, moved
 
     def _follow_the_revert(
@@ -9386,7 +9530,7 @@ class LibraryApi:
             if was == now:
                 continue
             self._store.relocate_download(was, now)
-            if self._store.relocate_unit(was, now):
+            if self._record_the_move(was, now):
                 self._logger.info(
                     "A reverted album's recorded folder went back with it.",
                     extra={"operation": "api.revert.album_moved", "folder": now},
@@ -9579,6 +9723,12 @@ class LibraryApi:
         # it, an identification the fingerprint made would come back from a
         # restart looking like any text search, and the window would have no
         # way to say which it was.
+        if _a_catalogue_answered(outcome):
+            # A catalogue is answering for this album, so it stops being the
+            # album no source returned. Here because every outcome that is
+            # recorded comes through here.
+            state.unanswered = ""
+            self._store.set_unanswered(state.unit_id, None)
         if outcome.acoustic == "named" and method == "text_search":
             method = "acoustic"
         # An album named by its own files is recorded as named by them, or an
@@ -9898,7 +10048,9 @@ class LibraryApi:
             # links, and the detail of where each stands is one fold away, so
             # hiding them when nothing is in doubt would take away the links as
             # well.
-            "positions": _source_positions(outcome, state.unit_id in self._asking),
+            "positions": _source_positions(
+                outcome, state.unit_id in self._asking, searched=_unanswered(state)
+            ),
             # What this album's own identification went without (source →
             # reason), for the dialog's quiet note — never a notice over the
             # shelf.
@@ -9919,6 +10071,12 @@ class LibraryApi:
             # folder was merely opened is on screen waiting to be scanned, and
             # the card says so rather than looking like a failed identification.
             "looked_at": state.looked_at,
+            # **Whether a search for this album found nothing**, while the plan
+            # on screen is the one its own files make. Worked out here once and
+            # read by the window as a word: the badge and the group must agree
+            # about it, and two copies of the condition in two languages would
+            # not.
+            "unanswered": _unanswered(state),
             # **And whether one ever was, which is a different question.**
             # `looked_at` is about the outcome on screen: arranging an album by
             # its own tags produces an outcome no catalogue answered, so it
@@ -11684,7 +11842,7 @@ def _as_search_terms(hints: SearchHints) -> ReleaseMetadata | None:
 
 
 def _source_positions(
-    outcome: IdentificationOutcome, asking: bool = False
+    outcome: IdentificationOutcome, asking: bool = False, searched: bool = False
 ) -> list[dict[str, object]]:
     """Say where every catalogue consulted stands, in the same words.
 
@@ -11728,7 +11886,16 @@ def _source_positions(
     # arrangement makes no claim for them to stand about: drawing it would put
     # `not asked — the first answer settled it` under a header that had asked
     # nothing.
-    if candidate is not None and str(candidate.release.source) == str(MetadataSources.TAGS):
+    #
+    # ``searched`` is the arrangement that stands in for a search that found
+    # nothing. The catalogues *were* asked about that album, so the panel is
+    # drawn: each of them reads `not asked` or what it answered, and the
+    # witness, which is asked in the album's own words, has its line.
+    if (
+        candidate is not None
+        and str(candidate.release.source) == str(MetadataSources.TAGS)
+        and not searched
+    ):
         return positions
     for source in _RELEASE_LINKS:
         entry = answers.get(str(source))
@@ -12415,6 +12582,9 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
     exactly whether the row found a release to join.
     """
     named = bool(row.get("title"))
+    # Searched for and returned by no source, and still answered by none: the
+    # same two halves `_unanswered` asks of an album read back off the disk.
+    unanswered = bool(row.get("unanswered")) and row.get("source") in (None, "tags")
     return {
         "unit_id": int(row["unit_id"]),
         "folder": Path(str(row["folder_path"])).name,
@@ -12433,7 +12603,9 @@ def _shelf_summary(row: Mapping[str, object], origin_of: Callable[[int], str]) -
         ),
         "folder_missing": not Path(str(row["folder_path"])).is_dir(),
         "decision": "review",
-        "looked_at": named,
+        # A search that returned nothing is a look-up all the same.
+        "looked_at": named or unanswered,
+        "unanswered": unanswered,
         # **And the other half of the pair, or this card changes its badge on
         # being read back.** The badge that says `not scanned` over an album
         # arranged from its own tags asks this before saying it, so a card
@@ -12761,6 +12933,16 @@ def _pair_order(pair: dict[str, object]) -> tuple[int, str]:
     first = pair["first"]
     assert isinstance(tracks, list) and isinstance(first, dict)
     return (-len(tracks), str(first.get("album", "")))
+
+
+def _unanswered(state: _AlbumState) -> bool:
+    """Whether this album was searched for, found nowhere, and arranged from its files.
+
+    Both halves, because the first outlives the second: an album a search
+    missed can be given a release afterwards, by a link or by a pick, and then
+    a catalogue has answered for it.
+    """
+    return bool(state.unanswered) and _is_arrangement(state.outcome)
 
 
 def _is_arrangement(outcome: IdentificationOutcome) -> bool:

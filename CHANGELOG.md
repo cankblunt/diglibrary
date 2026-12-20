@@ -4,6 +4,23 @@ What changed, grouped by what it means for your files and your screen rather
 than by where the code moved. It begins with the changes that make up 1.7.0;
 earlier versions are not described here.
 
+## 1.14.0
+
+### Added
+
+- Every album has a plan, whatever its tags hold. An album whose tags lack a word used to be left with nothing to approve; it is now arranged as far as its files go. A year nobody states is left out of the folder's name. A track with no title is named by its file. An artist or an album title that no file carries is read from the folder's name when that name is written `Artist - Album`, and otherwise the folder keeps the name it has while its files are numbered, tagged and given their cover. Nothing is made up for a missing value, the sentence above the plan says what is absent and where each borrowed word came from, and every name can be typed over before anything is written. *Arrange N by tags*, which applies without showing you each album, still takes only an album whose tags make a whole name.
+
+### Changed
+
+- An album no source returned keeps a plan. Scanning an album that had arrived arranged from its own tags replaced that plan with nothing when no source returned a release — the album could not be approved, its names could not be edited, and the plan came back only after the application was reopened. It now keeps the plan its tags make, its card still reads *no match*, and the dialog says the sources were asked and returned nothing. *Arrange by its own tags* is offered in the footer of any album whose files have not been written.
+- *no match* is kept between sessions. An album that was searched for and found nowhere came back from a restart as *not scanned*, as though nobody had looked.
+- The cover of an album no source returned is written when you approve its plan, with its names and tags. It used to be written on its own by *Apply N automatic*, because that album had no plan to carry it; that still happens for an album a source answered for whose plan cannot be applied.
+
+### Fixed
+
+- An album you moved to another folder while the application was closed is drawn where it is. The application followed it and recorded the new folder, and the card went on saying the album was *not where it was* until its dialog was opened.
+- Picking a release that its source can no longer serve leaves the album as it was and says so. It used to take the album's plan away.
+
 ## 1.13.3
 
 ### Fixed

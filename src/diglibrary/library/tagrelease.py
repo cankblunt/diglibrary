@@ -34,7 +34,12 @@ from diglibrary.application.contracts import (
     ReleaseMetadata,
     TrackMetadata,
 )
-from diglibrary.library.hints import tag_titles_distinguish
+from diglibrary.library.hints import (
+    hints_from_folder_name,
+    names_carry_an_index,
+    tag_titles_distinguish,
+    track_title_hint,
+)
 from diglibrary.library.models import AlbumUnit, AudioFileFacts
 from diglibrary.library.tags import TagStore
 from diglibrary.metadata.normalization import normalize_text
@@ -72,6 +77,16 @@ class TagReading:
     """
 
     release: ReleaseMetadata | None
+    # What the files and the folder's name do say, when that is less than a
+    # whole name: the release an album is arranged from *as far as it goes*.
+    # ``None`` while ``release`` stands, and for a folder with no audio in it.
+    # It is never what an unattended gesture arranges from — ``missing`` is not
+    # empty beside it, and that is the refusal a batch reads.
+    sparse: ReleaseMetadata | None = None
+    # One clause per value ``sparse`` took from somewhere other than a tag,
+    # saying where. Provenance, like the rest: read on the screen that asks for
+    # approval, because a word taken from a folder's name is a weaker word.
+    borrowed: tuple[str, ...] = ()
     files: int = 0
     artist: str = ""
     artist_agree: int = 0
@@ -102,6 +117,11 @@ def read_tags(unit: AlbumUnit, tag_store: TagStore) -> TagReading:
     Everything is required — an album artist, a title, a plausible year, and a
     title on every single track — because a name assembled from a hole is the
     one mistake this path could make that reaches the disk.
+
+    That refusal is about ``release``, which is what an unattended arrangement
+    is made from. Beside it ``sparse`` carries the album as far as its files
+    and its folder's name describe it, with every hole left a hole, so the
+    album still has a plan somebody can read, correct and approve.
 
     The album's fields are what most of its files agree on, alphabetically first
     where they tie, so the answer is the same every time it is asked — and the
@@ -182,7 +202,14 @@ def read_tags(unit: AlbumUnit, tag_store: TagStore) -> TagReading:
         "dissent": tuple(dissent),
     }
     if missing:
-        return TagReading(release=None, missing=tuple(missing), **provenance)
+        sparse, borrowed = _as_far_as_it_goes(unit, read, written, title, year, distinguishing)
+        return TagReading(
+            release=None,
+            sparse=sparse,
+            borrowed=borrowed,
+            missing=tuple(missing),
+            **provenance,
+        )
     return TagReading(
         release=ReleaseMetadata(
             source=MetadataSources.TAGS,
@@ -197,6 +224,64 @@ def read_tags(unit: AlbumUnit, tag_store: TagStore) -> TagReading:
             tracks=_tracks(read),
         ),
         **provenance,
+    )
+
+
+def _as_far_as_it_goes(
+    unit: AlbumUnit,
+    read: list[tuple[AudioFileFacts, dict[str, tuple[str, ...]]]],
+    written: tuple[str, ...],
+    title: str,
+    year: int | None,
+    distinguishing: bool,
+) -> tuple[ReleaseMetadata, tuple[str, ...]]:
+    """Describe the album by what its files and its folder do say, holes left as holes.
+
+    The complete reading refuses an album that lacks one word, which is right
+    for an arrangement nobody will look at and wrong for the album itself: it
+    was left with no plan at all, so nothing about it could be approved, typed
+    over or even given its cover. Here every word that exists is used and no
+    word is made up. A year nobody states stays absent and the name is rendered
+    without it; an artist or an album title no file carries is read from the
+    folder's name where that name is written ``Artist - Album``, and stays
+    empty otherwise — and a release with either one empty renames no folder,
+    which is the planner's rule and not this module's. A track whose tag names
+    nothing is named by its file, which is the word the user already reads it
+    by.
+
+    Each value that did not come from a tag is said in the second answer.
+    """
+    borrowed: list[str] = []
+    named = None if unit.is_loose_track else hints_from_folder_name(unit.folder_path.name)
+    artists = written
+    if not artists and named is not None and named.artist and named.album:
+        credit = VARIOUS_ARTISTS if named.artist.casefold() == "various" else named.artist
+        artists = (credit,)
+        borrowed.append(f"the artist “{credit}” is read from the folder's name")
+    if not title and named is not None and named.artist and named.album:
+        title = named.album
+        borrowed.append(f"the album title “{title}” is read from the folder's name")
+    numbered = names_carry_an_index([file.path.name for file, _ in read])
+    titles = []
+    from_names = 0
+    for file, values in read:
+        own = _first(values, "title") if distinguishing else ""
+        if not own:
+            own = track_title_hint(file.path.name, drop_leading_number=numbered)
+            from_names += 1
+        titles.append(own)
+    if from_names:
+        borrowed.append(f"{from_names} of {len(read)} track titles are read from the file names")
+    return (
+        ReleaseMetadata(
+            source=MetadataSources.TAGS,
+            source_release_id=unit.unit_signature,
+            title=title,
+            artists=tuple(ArtistMetadata(name=name) for name in artists),
+            released_on=date(year, 1, 1) if year is not None else None,
+            tracks=_tracks(read, titles),
+        ),
+        tuple(borrowed),
     )
 
 
@@ -225,6 +310,7 @@ def _read(
 
 def _tracks(
     read: list[tuple[AudioFileFacts, dict[str, tuple[str, ...]]]],
+    titles: list[str] | None = None,
 ) -> tuple[TrackMetadata, ...]:
     """Turn each file into the track it says it is, in the order the tags give.
 
@@ -238,6 +324,9 @@ def _tracks(
     The numbers come from the tags when they are a complete index and from the
     order on disk when they are not, decided for the album at once, because that
     is the only scale at which the question can be answered.
+
+    ``titles`` names each file where its own tag does not, in the order the
+    files were read; without it every title is the tag's.
     """
     numbered = _numbers(read)
     ordered = sorted(
@@ -254,7 +343,7 @@ def _tracks(
         credit = _all(values, "artist")
         tracks.append(
             TrackMetadata(
-                title=_first(values, "title"),
+                title=titles[index] if titles is not None else _first(values, "title"),
                 position=position,
                 medium_number=disc,
                 position_on_medium=number,

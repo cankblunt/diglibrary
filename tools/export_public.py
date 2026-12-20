@@ -511,7 +511,9 @@ NAME_COLUMNS: dict[str, tuple[str, ...]] = {
     # What the catalogue calls a recording found in the library: a title and a
     # credit, which say what somebody owns as surely as a folder name does.
     "acoustic_prints": ("recording_title", "recording_artist"),
-    "album_units": ("folder_path",),
+    # `unanswered` is a sentence, and the sentence of a search that raised
+    # carries the failure's own text, which can name a file.
+    "album_units": ("folder_path", "unanswered"),
     "apply_proofs": ("payload",),
     "audio_files": ("path",),
     "downloads": ("directory", "folder", "landed_path", "source"),

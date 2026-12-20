@@ -866,6 +866,23 @@ _ALBUM_RATING: tuple[str, ...] = (
 )
 
 
+_A_SEARCH_THAT_FOUND_NOTHING: tuple[str, ...] = (
+    # What the last search for this album said when no source returned it.
+    #
+    # An album a search missed has no identification, so nothing on record
+    # told it apart from an album nobody had searched for: it came back from a
+    # restart as `not scanned`, while every other word a card wears is kept
+    # between sessions. The sentence is kept rather than a flag because it is
+    # what the album's own screen says — that nothing resembled it, or that the
+    # search itself failed — and the two are different things to read.
+    #
+    # NULL is the ordinary album: never searched for, or answered by a
+    # catalogue since. On the album's own row for the reason the rating is: it
+    # survives a rename of the folder and a change in the files.
+    "ALTER TABLE album_units ADD COLUMN unanswered TEXT",
+)
+
+
 _TRACK_HARMONICS = (
     # Key and tempo, measured from the audio. A new table rather than
     # columns on `track_quality`: that one answers "is this audio what it claims
@@ -1408,5 +1425,10 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=41,
         name="what_a_stream_holds_at_the_top",
         statements=_WHAT_A_STREAM_HOLDS_AT_THE_TOP,
+    ),
+    Migration(
+        version=42,
+        name="a_search_that_found_nothing",
+        statements=_A_SEARCH_THAT_FOUND_NOTHING,
     ),
 )

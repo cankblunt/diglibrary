@@ -533,7 +533,10 @@ function groupOf(album) {
   // Grouping it with `review` would claim this app had looked and wanted a
   // second opinion, when it has not looked at all.
   if (album.looked_at === false) return "unlooked";
-  if (album.decision === "unidentified") return "nomatch";
+  // A search that found nothing, said by the server as one word. The album
+  // carries the plan its own files make, so its decision reads `review`, and
+  // it is still the album no source matched.
+  if (album.unanswered || album.decision === "unidentified") return "nomatch";
   if (
     album.decision === "automatic" && album.applicable && !album.held
   ) {
@@ -724,6 +727,11 @@ function badgeFor(album) {
   // by its own tags would otherwise wear `not scanned` while `groupOf` files it
   // under `review` — the badge and the group disagreeing about one album. An
   // album a catalogue has answered for falls through to `review`.
+  // Before the next rule, which reads the same album as never asked about: a
+  // search was made for this one and found nothing, and the plan it carries is
+  // its own files'. Both facts are said — the word here, the plan's source in
+  // the tooltip and in the dialog.
+  if (album.unanswered) return ["badge-nomatch", STR.badgeNoMatch, STR.tipNoMatchFromTags];
   if (album.source === "tags" && !album.catalogue_asked) {
     return ["badge-unlooked", STR.badgeUnlooked, STR.tipFromTags];
   }
@@ -4938,14 +4946,17 @@ async function stepThroughShelf(step) {
  * still name the wrong record. Not after the files are written — an
  * automatic album that is organized, or applied this session, is finished with.
  * `review` keeps its earlier rule and stays offered over an organized album.
- * Not for `unidentified`, which was never offered it: no catalogue named the
- * album, so there is no identification for the gesture to set aside.
+ *
+ * Written as where it is withheld, not as the decisions it is offered for. An
+ * album no source answered for is arranged from its own files by the server,
+ * and one that could not be arranged was once the member of no list here: its
+ * dialog had no gesture that led to a plan at all. Whatever decision an album
+ * carries, it is offered this unless its files are already written.
  */
 function offersArrangeByTags(album) {
   if (album.written) return false;
-  if (album.decision === "review") return true;
   if (album.decision === "automatic") return !album.organized;
-  return false;
+  return true;
 }
 
 function albumMoreItems() {
@@ -5685,7 +5696,7 @@ async function approveAlbum() {
     // the same either way — this write is made of your tags — but the heading
     // must not assert that nobody scanned an album that was scanned and then
     // arranged on purpose.
-    if (album.source === "tags" && !(await confirmApplyWithoutScan(album.catalogue_asked))) return;
+    if (album.source === "tags" && !(await confirmApplyWithoutScan(album))) return;
     // A gesture that changes this plan may still be in the air when the button is
     // pressed, and a click that lands before the answer would apply the plan that
     // gesture was about to change. Wait for it, then send anything still unsent.
@@ -6553,9 +6564,13 @@ function renderEssentials(album) {
     // asked about this album, or a catalogue answered and the answer was set
     // aside. Saying *no source was asked* on the second would contradict what
     // happened.
+    //
+    // And a third: the sources were asked and none of them knew the album.
     line.append(
       line.childNodes.length ? " · " : "",
-      album.catalogue_asked ? STR.arrangedInsteadHeader : STR.arrangedHeader,
+      album.unanswered
+        ? STR.arrangedUnansweredHeader
+        : album.catalogue_asked ? STR.arrangedInsteadHeader : STR.arrangedHeader,
     );
   } else if (album.source) {
     line.append(line.childNodes.length ? " · " : "", STR.usingSource);
@@ -9126,13 +9141,22 @@ function confirmApplyLeavesDoubtful(count) {
  * the album: a dialog whose words are filled once at load would say the same
  * thing about both cases.
  */
-function confirmApplyWithoutScan(catalogueAsked) {
-  $("apply-unscanned-heading").textContent = catalogueAsked
-    ? STR.applyInsteadOfScanHeading
-    : STR.applyWithoutScanHeading;
-  $("apply-unscanned-message").textContent = catalogueAsked
-    ? STR.applyInsteadOfScan
-    : STR.applyWithoutScan;
+function confirmApplyWithoutScan(album) {
+  const unanswered = album.unanswered;
+  const catalogueAsked = album.catalogue_asked;
+  // The third album that reaches this question was searched for and found
+  // nowhere. Neither of the other two headings is true of it: it was scanned,
+  // and no catalogue gave an answer for this plan to set aside.
+  $("apply-unscanned-heading").textContent = unanswered
+    ? STR.applyUnansweredHeading
+    : catalogueAsked
+      ? STR.applyInsteadOfScanHeading
+      : STR.applyWithoutScanHeading;
+  $("apply-unscanned-message").textContent = unanswered
+    ? STR.applyUnanswered
+    : catalogueAsked
+      ? STR.applyInsteadOfScan
+      : STR.applyWithoutScan;
   return askThrough(
     $("apply-unscanned-dialog"),
     $("apply-unscanned-yes"),

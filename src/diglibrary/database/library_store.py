@@ -1023,7 +1023,8 @@ class LibraryStore:
                        -- Whether a catalogue ever answered, which is not what
                        -- the join above says: the join is this album's standing
                        -- answer, and an arrangement from its own tags is one.
-                       {_catalogue_ever_answered_sql("u.id")}
+                       {_catalogue_ever_answered_sql("u.id")},
+                       u.unanswered
                 FROM album_units u
                 LEFT JOIN identifications i
                        ON i.id = (
@@ -1057,6 +1058,9 @@ class LibraryStore:
                 "source": row[11],
                 "confidence": row[12],
                 "catalogue_asked": bool(row[13]),
+                # Whether the last search for it returned nothing, so the
+                # card says so before the album is read back off the disk.
+                "unanswered": bool(row[14]),
             }
             for row in rows
         )
@@ -1155,6 +1159,31 @@ class LibraryStore:
                 "SELECT rating FROM album_units WHERE id = ?", (unit_id,)
             ).fetchone()
         return row[0] if row else None
+
+    def unanswered_for(self, unit_id: int) -> str:
+        """What the last search for this album said when no source returned it.
+
+        Empty for the ordinary album: one never searched for, or one a
+        catalogue has answered for since.
+        """
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT unanswered FROM album_units WHERE id = ?", (unit_id,)
+            ).fetchone()
+        return str(row[0]) if row and row[0] else ""
+
+    def set_unanswered(self, unit_id: int, sentence: str | None) -> None:
+        """Record that a search returned nothing for this album, or that one answered.
+
+        ``None`` is a catalogue answering: the album is no longer one no source
+        knows. `updated_at` is left alone, as it is for the rating — the shelf
+        orders by that column, and learning that nothing matched is not the
+        album being worked on.
+        """
+        with self._database.connect(write=True) as connection:
+            connection.execute(
+                "UPDATE album_units SET unanswered = ? WHERE id = ?", (sentence or None, unit_id)
+            )
 
     def identification_for(self, unit_id: int) -> dict[str, object] | None:
         """Return the identification standing for one album, newest first.

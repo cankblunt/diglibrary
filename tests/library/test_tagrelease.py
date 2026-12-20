@@ -16,6 +16,7 @@ from diglibrary.library.models import AlbumUnit, AudioFileFacts
 from diglibrary.library.tagrelease import (
     VARIOUS_ARTISTS,
     _credit_of_many,
+    read_tags,
     release_from_tags,
     year_in_folder_name,
 )
@@ -515,3 +516,75 @@ def test_a_year_only_the_folder_name_states_reaches_the_release() -> None:
     assert reading.release.released_on is not None
     assert reading.release.released_on.year == 1972
     assert reading.year_from == "folder"
+
+
+def test_tags_that_lack_a_year_still_describe_the_album_as_far_as_they_go() -> None:
+    """The complete reading refuses, and the sparse one carries every word that exists."""
+    unit = _unit("a.flac", "b.flac")
+    store = Tags(
+        {
+            "a.flac": _tags(date=("",), title=("Zapa Plimbador",), tracknumber=("1",)),
+            "b.flac": _tags(date=("",), title=("Vorca Carnival",), tracknumber=("2",)),
+        }
+    )
+
+    reading = read_tags(unit, store)
+
+    assert reading.release is None, "an unattended arrangement still takes a whole name or none"
+    assert reading.missing == ("no plausible year in any file",)
+    assert reading.sparse is not None
+    assert reading.sparse.title == "Zorvembro"
+    assert reading.sparse.released_on is None, "a year nobody stated was made up"
+    assert [track.title for track in reading.sparse.tracks] == ["Zapa Plimbador", "Vorca Carnival"]
+    assert reading.borrowed == ()
+
+
+def test_a_track_with_no_title_is_named_by_its_file_and_that_is_said() -> None:
+    """The file's name is the word the track is already read by."""
+    unit = _unit("01 - Zapa Plimbador.flac", "02 - Vorca Carnival.flac")
+    store = Tags(
+        {
+            "01 - Zapa Plimbador.flac": _tags(title=("Zapa Plimbador",), tracknumber=("1",)),
+            "02 - Vorca Carnival.flac": _tags(tracknumber=("2",)),
+        }
+    )
+
+    reading = read_tags(unit, store)
+
+    assert reading.release is None
+    assert reading.sparse is not None
+    assert [track.title for track in reading.sparse.tracks] == ["Zapa Plimbador", "Vorca Carnival"]
+    assert reading.borrowed == ("1 of 2 track titles are read from the file names",)
+
+
+def test_no_word_is_taken_from_a_folder_name_that_does_not_state_artist_and_album() -> None:
+    """`an album` names no artist, so the artist stays empty instead of being guessed."""
+    unit = _unit("a.flac", "b.flac")
+    store = Tags(
+        {
+            "a.flac": {"title": ("Zapa Plimbador",), "tracknumber": ("1",)},
+            "b.flac": {"title": ("Vorca Carnival",), "tracknumber": ("2",)},
+        }
+    )
+
+    reading = read_tags(unit, store)
+
+    assert reading.sparse is not None
+    assert reading.sparse.artists == ()
+    assert reading.sparse.title == ""
+    assert reading.borrowed == ()
+
+
+def test_a_complete_reading_carries_no_sparse_one() -> None:
+    """One release per reading: the sparse one exists only where the whole one does not."""
+    unit = _unit("a.flac", "b.flac")
+    store = Tags(
+        {
+            "a.flac": _tags(title=("Zapa Plimbador",), tracknumber=("1",)),
+            "b.flac": _tags(title=("Vorca Carnival",), tracknumber=("2",)),
+        }
+    )
+
+    reading = read_tags(unit, store)
+
+    assert reading.release is not None and reading.sparse is None

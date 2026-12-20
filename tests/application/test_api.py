@@ -111,6 +111,18 @@ def _release(identifier: str, durations: tuple[int, ...], title: str = "Forró")
     )
 
 
+def _a_release_the_files_do_not_fit() -> FakeSource:
+    """A catalogue whose one answer cannot be paired with the library's two files.
+
+    The album a cover-only plan is for: its own plan is blocked, so it stages no
+    folder cover, and the picture inside its files is all that can be written.
+    An album no catalogue answers for is not that album — it is arranged from
+    its own files, and its cover travels in that plan.
+    """
+    release = _release("r1", (111_000, 222_000, 333_000))
+    return FakeSource(summaries=(release,), details={"r1": release})
+
+
 def _library(tmp_path: Path) -> Path:
     library = tmp_path / "library"
     folder = library / "marina do acordeao - forro"
@@ -1490,7 +1502,8 @@ def test_an_organized_album_nobody_answers_for_stays_organized_on_its_row(
     again = api.plan_anyway(unit_id)
 
     assert again["ok"], again.get("error")
-    assert again["album"]["release_id"] is None, "this is the case with nobody answering"
+    assert again["album"]["source"] == "tags", "nobody answered, so its own files arrange it"
+    assert again["album"]["unanswered"] is True
     with api._store._database.connect() as connection:
         row = connection.execute(
             "SELECT state FROM album_units WHERE id = ?", (unit_id,)
@@ -1897,8 +1910,7 @@ def test_a_coverless_album_gets_its_own_embedded_picture(
     folder = library / "marina do acordeao - forro"
     _embed(folder / "aaa.flac", jpeg(640, 640))
     (folder / "seed.jpg").unlink()
-    source = FakeSource(summaries=(), details={})
-    api = _api(tmp_path, source)
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
 
     _scan_and_wait(api, library)
     finished = next(event for event in api.events() if event["type"] == "finished")
@@ -1940,7 +1952,7 @@ def test_the_cache_ceiling_never_takes_a_cover_a_plan_is_waiting_to_write(
     folder = library / "marina do acordeao - forro"
     _embed(folder / "aaa.flac", jpeg(640, 640))
     (folder / "seed.jpg").unlink()
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
     _scan_and_wait(api, library)
     staged = _waiting_cover(api)
     staging = staged.parent
@@ -1969,7 +1981,7 @@ def test_a_cover_whose_staged_copy_is_gone_is_staged_again_from_the_album(
     picture = jpeg(640, 640)
     _embed(folder / "aaa.flac", picture)
     (folder / "seed.jpg").unlink()
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
     _scan_and_wait(api, library)
     _waiting_cover(api).unlink()
 
@@ -1991,7 +2003,7 @@ def test_a_folder_that_already_holds_an_image_is_left_alone(
     _embed(folder / "aaa.flac", jpeg(640, 640))
     existing = _written(folder / "seed.jpg", jpeg(90, 90))
     existing.rename(folder / "front.jpg")
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
 
     _scan_and_wait(api, library)
 
@@ -2002,7 +2014,7 @@ def test_a_folder_that_already_holds_an_image_is_left_alone(
 def test_an_album_without_any_embedded_picture_plans_no_cover(tmp_path: Path) -> None:
     """No picture in the files is a normal outcome, not a failure."""
     library = _library(tmp_path)
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
 
     _scan_and_wait(api, library)
 
@@ -2018,7 +2030,7 @@ def test_a_written_cover_is_reverted_without_disturbing_the_album(
     folder = library / "marina do acordeao - forro"
     _embed(folder / "aaa.flac", jpeg(640, 640))
     (folder / "seed.jpg").unlink()
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
     _scan_and_wait(api, library)
     api.apply_automatic()
 
@@ -2275,7 +2287,11 @@ def test_an_album_that_fails_to_identify_is_still_shown(tmp_path: Path) -> None:
 
     albums = api.state()["albums"]
     assert len(albums) == 1, "the album must not vanish between the count and the grid"
-    assert albums[0]["decision"] == "unidentified"
+    # And it is not left with nothing to approve: the search failed, which the
+    # card goes on saying, and the album is arranged from what its files say.
+    assert albums[0]["unanswered"] is True
+    assert albums[0]["source"] == "tags"
+    assert albums[0]["applicable"] is True
 
 
 def test_one_gesture_reverts_the_whole_run(tmp_path: Path) -> None:
@@ -2311,7 +2327,7 @@ def test_the_certificate_screams_when_a_write_is_tampered_with(
     folder = library / "marina do acordeao - forro"
     _embed(folder / "aaa.flac", build_jpeg(640, 640))
     (folder / "seed.jpg").unlink()
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
     _scan_and_wait(api, library)
 
     state = next(iter(api._albums.values()))
@@ -3554,8 +3570,10 @@ def test_opening_a_folder_shows_its_albums_without_looking_any_up(tmp_path: Path
     # Nothing was asked of any catalogue: reading the disk is the cheap half,
     # and identifying is the half that is chosen.
     assert source.searches == []
-    # And it cannot be swept into a batch before it has been looked up.
-    assert albums[0]["applicable"] is False
+    # It arrives with the plan its own files make, and no batch sweeps that up
+    # before somebody has read it.
+    assert albums[0]["source"] == "tags"
+    assert api.apply_automatic()["applied"] == 0
 
     opened = [event for event in api.events() if event["type"] == "opened"]
     assert opened and opened[-1]["payload"]["albums"] == [albums[0]["unit_id"]]
@@ -6106,7 +6124,8 @@ def test_the_witness_is_asked_in_the_albums_own_words_when_no_catalogue_knew_it(
     album = _opened(api, unit_id)
 
     assert witness.asked, "an album nothing identified is exactly when it is worth asking"
-    assert album["release_id"] is None, "and it identifies nothing"
+    assert album["source"] == "tags", "and it identifies nothing"
+    assert album["unanswered"] is True
     itunes = next(row for row in album["positions"] if row["source"] == "itunes")
     assert itunes["asked"] is True
     assert itunes["titles_agreeing"] == 2
@@ -8414,9 +8433,10 @@ def test_an_album_arrives_already_named_by_its_own_tags(tmp_path: Path) -> None:
 def test_an_album_the_tags_could_not_name_still_waits_to_be_scanned(tmp_path: Path) -> None:
     """The tags answer what they can, and say nothing about what they cannot.
 
-    An album with no plausible year anywhere arrives exactly as it would
-    without this mode: on screen, not looked up, waiting to be scanned. The
-    album beside it, whose tags do say enough, arrives with an answer.
+    An album with no plausible year anywhere arrives on screen, not looked up
+    and waiting to be scanned, with a plan made of what its tags do say and no
+    year in it. The album beside it, whose tags say everything, arrives with a
+    whole name.
 
     Neither of them arrives marked: marking is the window's to do, and it is
     checked in the window's own guard.
@@ -8442,7 +8462,8 @@ def test_an_album_the_tags_could_not_name_still_waits_to_be_scanned(tmp_path: Pa
         album["unit_id"] for album in by_folder.values()
     ), "everything that arrived is reported"
     assert by_folder["no year at all"]["looked_at"] is False
-    assert by_folder["no year at all"]["source"] is None
+    # It has a plan all the same, made of what its files do say.
+    assert by_folder["no year at all"]["source"] == "tags"
     # Both of them are albums nobody has looked up: one arrives with a proposal
     # and one without, and neither has had a catalogue asked about it.
     assert by_folder["quarteto rufo vesperal"]["looked_at"] is False
@@ -10214,9 +10235,10 @@ def test_only_a_chosen_cover_puts_the_write_panel_on_the_album(
         audio = FLAC(track)
         audio.add_picture(embedded)
         audio.save()
-    # No catalogue answers, so the album carries no plan of its own and the
-    # folder cover is exactly what the run has to work out from the files.
-    api = _api(tmp_path, FakeSource(summaries=(), details={}))
+    # The catalogue's one answer cannot be paired with these files, so the
+    # album's own plan is blocked and stages no cover: the folder cover is
+    # exactly what the run has to work out from the files.
+    api = _api(tmp_path, _a_release_the_files_do_not_fit())
     _scan_and_wait(api, library)
     unit_id = api.state()["albums"][0]["unit_id"]
 

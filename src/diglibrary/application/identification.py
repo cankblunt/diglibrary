@@ -582,8 +582,26 @@ class IdentificationWorkflow:
         taken_names: frozenset[str] = frozenset(),
         transcoded: frozenset[str] = frozenset(),
         measured_rates: Mapping[str, int] | None = None,
+        complete_only: bool = False,
+        asked: str = "",
     ) -> IdentificationOutcome | None:
         """Arrange one album by its own tags, with nothing asked of anyone.
+
+        **An album always comes out of here with a plan**, and ``None`` is left
+        for a folder with no audio in it. Tags that say everything arrange the
+        whole name. Tags that say less arrange what they do say: a year nobody
+        states is left out of the name, a track with no title is named by its
+        file, and an album with no artist or no title keeps its folder's name
+        while its files are numbered, tagged and given their cover. Nothing is
+        made up for a hole, and what is absent is said in the sentence the
+        plan travels with, so the screen that asks for approval shows it.
+
+        ``complete_only`` is the unattended batch's refusal: it applies what it
+        arranges with nobody reading it, so it takes a whole name or nothing.
+
+        ``asked`` is what a search that found nothing said, when this
+        arrangement stands in for it. The sentence then leads with that, and
+        does not claim that no source was asked.
 
         Arranging is not identifying. This claims nothing about which record the
         album is; it reads what the files already say and arranges it into the
@@ -593,8 +611,7 @@ class IdentificationWorkflow:
         album agreeing with itself. What stands in evidence's place is
         provenance, carried on the outcome.
 
-        Nothing is fetched, nothing is written, and ``None`` comes back when the
-        files do not say enough — that album stays exactly as it arrived.
+        Nothing is fetched and nothing is written.
 
         It still goes through ``_outcome``, and that is the point: the guards
         that live there — a folder whose shape denies it is one album, a plan
@@ -615,7 +632,10 @@ class IdentificationWorkflow:
         the two proposals are different claims.
         """
         reading = read_tags(unit, self._tag_store)
-        if reading.release is None:
+        release = reading.release
+        if release is None and not complete_only:
+            release = reading.sparse
+        if release is None:
             return None
         hints = derive_hints(unit, self._tag_store)
         titles = local_track_titles(unit, self._tag_store)
@@ -623,12 +643,12 @@ class IdentificationWorkflow:
         # confidence is a constant the threshold ignores (the decision below is
         # always REVIEW), and the signals say only what was read.
         candidate = MatchCandidate(
-            release=reading.release,
+            release=release,
             confidence=1.0,
-            explanation=_arranged_sentence(reading),
+            explanation=_arranged_sentence(reading, asked),
             signals=MatchSignals(
                 local_track_count=len(unit.audio_files),
-                release_track_count=len(reading.release.tracks),
+                release_track_count=len(release.tracks),
                 durations_compared=0,
                 durations_agreeing=0,
                 text_similarity=1.0,
@@ -692,7 +712,7 @@ class IdentificationWorkflow:
         return replace(
             outcome,
             decision=Decision.REVIEW,
-            plan=ChangePlan(unit=unit, release=reading.release, blockers=(reason,)),
+            plan=ChangePlan(unit=unit, release=release, blockers=(reason,)),
             partial_plan=None,
             reason=reason,
         )
@@ -1683,12 +1703,17 @@ def split_artist_credit(credit: str) -> tuple[ArtistMetadata, ...]:
 _CREDIT_SEPARATORS = re.compile(r"\s*(?:,|&)\s*")
 
 
-def _arranged_sentence(reading: TagReading) -> str:
+def _arranged_sentence(reading: TagReading, asked: str = "") -> str:
     """One line saying where an arrangement's words came from, never how sure it is.
 
     Written for the place ``explanation`` goes — the dialog and the
     identification row — so it has to stand alone: the values, the agreement,
     and the word *arranged*, which is the claim's honest size.
+
+    ``asked`` is what a search that found nothing said. An arrangement standing
+    in for that search leads with it and leaves out *no source was asked*,
+    which would be false. An arrangement of less than a whole name says what is
+    absent and where each borrowed word came from.
     """
     facts = [reading.artist, reading.album, str(reading.year or "")]
     agreement = (
@@ -1703,11 +1728,17 @@ def _arranged_sentence(reading: TagReading) -> str:
         besides.append("no artist runs through the files, so it is a compilation")
     if reading.year_from == "folder":
         besides.append("no file holds a year, so it is the one the folder's name states")
+    besides.extend(reading.borrowed)
+    if reading.release is None and reading.missing:
+        besides.append(f"left as it is: {', '.join(reading.missing)}")
+    said = " · ".join(part for part in facts if part)
     return (
-        f"Arranged from this album's own tags — {' · '.join(part for part in facts if part)}; "
-        f"{agreement}; {numbers}"
+        (f"{asked} " if asked else "")
+        + "Arranged from this album's own tags"
+        + (f" — {said}" if said else "")
+        + f"; {agreement}; {numbers}"
         + "".join(f"; {part}" for part in besides)
-        + ". No source was asked."
+        + ("." if asked else ". No source was asked.")
     )
 
 

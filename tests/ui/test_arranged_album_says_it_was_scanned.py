@@ -77,8 +77,16 @@ const neverScanned = {
   ...arrangedAfterAScan, unit_id: 999, looked_at: false, catalogue_asked: false,
 };
 
+// Searched for and found nowhere: the plan is its own files', and no catalogue
+// has ever answered for it. The server says so in one word.
+const searchedAndUnanswered = {
+  ...arrangedAfterAScan, unit_id: 77, catalogue_asked: false, unanswered: true,
+};
+
 const answer = {};
-for (const [name, album] of [["scanned", arrangedAfterAScan], ["never", neverScanned]]) {
+for (const [name, album] of [
+  ["scanned", arrangedAfterAScan], ["never", neverScanned], ["unanswered", searchedAndUnanswered],
+]) {
   asked.length = 0;
   state.openAlbum = album;
   await approveAlbum();
@@ -141,6 +149,19 @@ def test_the_question_before_the_write_names_the_right_album() -> None:
     assert answer["scanned"]["applyHeading"] == "applyInsteadOfScanHeading", (
         "the write's confirmation says this album has not been scanned, " "over one that was"
     )
+
+
+def test_an_album_searched_for_and_found_nowhere_says_so_and_keeps_its_plan() -> None:
+    """Its plan is made of its own tags, and it is not an album nobody scanned.
+
+    The badge and the group agree that nothing matched, and the confirmation in
+    front of the write says the same instead of either of the other two
+    sentences, both of which are false of this album.
+    """
+    answer = _run()
+    assert answer["unanswered"]["badge"] == "badgeNoMatch"
+    assert answer["unanswered"]["group"] == "nomatch"
+    assert answer["unanswered"]["applyHeading"] == "applyUnansweredHeading"
 
 
 GONE_CASES = """

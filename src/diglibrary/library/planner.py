@@ -282,7 +282,7 @@ class ChangePlanner:
                 current, tags, settled=frozenset({"genre"}), cased=NAMED_TAGS
             )
             if str(release.source) == str(MetadataSources.TAGS):
-                tags = _keeping_what_the_file_says(current, tags)
+                tags = _keeping_what_the_file_says(current, _without_holes(tags))
             # Compared in the form writing to THIS file produces: an ID3 file
             # reads `tracknumber` back as `7/11`, and comparing it against the
             # pre-fold `7` makes every already-correct MP3 album plan a rewrite
@@ -933,6 +933,8 @@ class ChangePlanner:
             name = sanitize_component(
                 replace_format_segment(folder_name, label, self._policy.transcoded_label)
             )
+        elif not _names_a_folder(release):
+            return None
         else:
             name = resolve_spelling(
                 unit.folder_path.name,
@@ -1197,6 +1199,27 @@ def _keeping_what_the_file_says(
         if name != "compilation" and name not in kept and current.get(name):
             kept[name] = current[name]
     return kept
+
+
+def _without_holes(tags: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    """Drop each field a release read from the files has no word for.
+
+    Such a release may describe an album only as far as its files do, so its
+    title or its credit can be empty. An empty value is not a word to write:
+    the field is left as the file holds it, which is absent.
+    """
+    return {name: values for name, values in tags.items() if any(v.strip() for v in values)}
+
+
+def _names_a_folder(release: ReleaseMetadata) -> bool:
+    """Whether a release holds the two words every folder name is built on.
+
+    Written for the release read from an album's own files, the only one that
+    can lack them. A folder name rendered around an empty artist or an empty
+    title is a name made of punctuation, so such an album keeps the name its
+    folder has until somebody types one.
+    """
+    return bool(release.title.strip()) and any(a.name.strip() for a in release.artists)
 
 
 def _with_guests(title: str, guests: str | None) -> str:

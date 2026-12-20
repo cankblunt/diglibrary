@@ -310,6 +310,8 @@ export const STR = {
   // The other way to be arranged from your tags: a catalogue did answer, and its
   // answer was set aside. The first sentence would contradict what happened.
   arrangedInsteadHeader: "arranged from your tags, instead of the answer a catalogue gave",
+  // The third way: the sources were asked, and none returned this album.
+  arrangedUnansweredHeader: "arranged from your tags — no source returned this album",
   witnessesLabel: "witnesses:",
   // How many of the album's file names a source publishes, beside that source's
   // own name. In parentheses because it qualifies the name it follows rather
@@ -1137,6 +1139,11 @@ export const STR = {
   tipFromTags:
     "This name was arranged from the album's own tags — nothing was asked of "
     + "any source. Scan it to look the pressing up, which is what a scan is for.",
+  // The same badge as an album with nothing to offer, and a different state:
+  // this one has a plan. The tooltip is where the second fact is said.
+  tipNoMatchFromTags:
+    "No source returned a release resembling this album. The plan it carries "
+    + "was arranged from its own tags, and can be read, corrected and applied.",
   // *Whose* tags, said in the label: it is offered in the ⋯ and in the footer
   // of an album in review, and the tags in question are the album's own, which
   // is the whole of what it does.
@@ -2205,6 +2212,13 @@ export const STR = {
     "A catalogue has answered about this album, and this plan sets that answer "
     + "aside. What would be written is what this album's own tags say — the "
     + "names below and nothing else.",
+  // The third album that reaches this dialog: it was searched for and no source
+  // returned it, so its own tags are all there is to write.
+  applyUnansweredHeading: "No source returned this album",
+  applyUnanswered:
+    "It was searched for and nothing resembling it came back, so nothing here "
+    + "was compared with an online source. What would be written is what this "
+    + "album's own tags say — the names below and nothing else.",
   applyWithoutScanYes: "Apply the tags",
   planConfirmThis: "yes, this one",
   planConfirmThisTip:
